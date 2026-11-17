@@ -1,0 +1,12 @@
+[Unit]
+Description=hejje sqlite snapshot backup
+After=network.target
+
+[Service]
+Type=oneshot
+User=hejje
+Group=hejje
+ExecStart=/opt/hejje/backup.sh
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077

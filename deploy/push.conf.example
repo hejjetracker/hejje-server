@@ -1,0 +1,77 @@
+# /etc/systemd/system/hejje-server.service.d/push.conf
+#
+# Prod's push credentials, as a systemd drop-in alongside the existing r2.conf.
+# The dev instance takes the same settings through its EnvironmentFile instead
+# (deploy/dev.env.example), with one important difference on the Apple side —
+# see HEJJE_APNS_ENV below.
+#
+# Both providers are optional and independent. Unset means that platform is
+# simply not woken and its clients fall back to polling, which they do
+# regardless; the server starts either way.
+
+# ─── Android (FCM) ──────────────────────────────────────────────────────────
+#
+# The referenced file is a Firebase service-account json: a private key. It
+# never belongs in the repo (.gitignore blocks *firebase-adminsdk*.json) and
+# must not be world-readable. Rotate it in the Firebase console under Project
+# Settings -> Service Accounts if it is ever exposed.
+#
+#   install:
+#     scp <downloaded>.json root@<vps>:/opt/hejje/fcm-sa.json
+#     chown hejje:hejje /opt/hejje/fcm-sa.json && chmod 600 /opt/hejje/fcm-sa.json
+#
+# Renamed to a stable fcm-sa.json on purpose: the download name embeds the
+# project id and a key fingerprint, so keeping it would churn this file on
+# every rotation.
+#
+# One Firebase project serves both deployments, since a push token identifies
+# an app install rather than a deployment.
+
+# ─── iOS (APNs) ─────────────────────────────────────────────────────────────
+#
+# HEJJE_APNS_KEY is the .p8 auth key from the Apple Developer portal (Keys ->
+# create one with the Apple Push Notifications service enabled). It is a
+# private key, downloadable exactly once, and it authenticates *every* app
+# under the team — treat it like the Firebase json. .gitignore blocks *.p8.
+#
+#   install:
+#     scp AuthKey_<keyid>.p8 root@<vps>:/opt/hejje/apns-key.p8
+#     chown hejje:hejje /opt/hejje/apns-key.p8 && chmod 600 /opt/hejje/apns-key.p8
+#
+# Renamed to a stable apns-key.p8 for the same reason as fcm-sa.json: the
+# download name embeds the key id, which changes on every rotation.
+#
+# HEJJE_APNS_KEYID is the ten-character id shown next to the key at download
+# (also the <keyid> in the downloaded filename). HEJJE_APNS_TEAMID is the
+# team that owns the App Store Connect record — the Release DEVELOPMENT_TEAM
+# in ios-native/project.yml, not the personal team Debug builds use, which
+# cannot do push at all.
+#
+# HEJJE_APNS_TOPIC is the app's bundle id. Release builds are app.hejje.ios.
+#
+# HEJJE_APNS_ENV picks Apple's host, and unlike the Firebase project it is NOT
+# shared between deployments: a token minted by a development-signed build is
+# valid only against sandbox, and a TestFlight or App Store build only against
+# production. Prod therefore stays production (the default) and the dev
+# instance must set sandbox explicitly. Getting this wrong does not fail
+# loudly — every send returns BadDeviceToken and the tokens get cleared, which
+# looks exactly like nobody having registered.
+#
+# Verify: the startup log reads
+#   "push enabled for android, firebase project <id>"
+#   "push enabled for ios, apns topic app.hejje.ios via https://api.push.apple.com"
+# A "push disabled for <platform>" line means that provider's vars are unset;
+# "push not configured" means both are. The server starts in every case and
+# clients fall back to polling.
+#
+#   cp deploy/push.conf.example \
+#      /etc/systemd/system/hejje-server.service.d/push.conf
+#   systemctl daemon-reload && systemctl restart hejje-server
+
+[Service]
+Environment=HEJJE_FCM_CREDENTIALS=/opt/hejje/fcm-sa.json
+Environment=HEJJE_APNS_KEY=/opt/hejje/apns-key.p8
+Environment=HEJJE_APNS_KEYID=<ten-character key id>
+Environment=HEJJE_APNS_TEAMID=<apple developer team id>
+Environment=HEJJE_APNS_TOPIC=app.hejje.ios
+Environment=HEJJE_APNS_ENV=production

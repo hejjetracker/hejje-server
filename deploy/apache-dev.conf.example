@@ -1,0 +1,47 @@
+# dev.hejje.app -> the dev hejje-server instance on 127.0.0.1:8081.
+# Mirror of the prod vhost, one port up. The app only needs /v1/ proxied;
+# everything else can 404 — with ONE exception that is not obvious from this
+# file, because it depends on what this vhost does *not* say.
+#
+#   DO NOT give this vhost its own DocumentRoot.
+#
+# With none, it falls through to Apache's global default (/var/www/html), which
+# is where the website deploy puts /.well-known/assetlinks.json. That accident is
+# load-bearing: dev.hejje.app is one of the autoVerify hosts in the Android
+# manifest's profile-link filter, and on Android 11 and below a single host that
+# fails verification fails *every* host in the filter — including hejje.app
+# itself, which is the one users actually tap. Pointing this vhost at its own
+# root would 404 assetlinks.json and silently break profile links in the
+# shipping app.
+#
+# If this vhost ever does need its own root, either copy .well-known/ into it or
+# drop dev.hejje.app out of the autoVerify filter in AndroidManifest.xml and
+# give it a plain, unverified filter of its own.
+#
+# Requires:
+#   - a DNS A record for dev.hejje.app pointing at the VPS
+#   - a cert:  certbot certonly --apache -d dev.hejje.app  (issue only; this
+#     file installs it — do NOT let certbot pick a vhost to modify)
+#   - mod_proxy + mod_proxy_http + mod_ssl enabled
+# Enable with:  a2ensite dev.hejje.app.conf && systemctl reload apache2
+<VirtualHost *:443>
+    ServerName dev.hejje.app
+
+    ProxyPreserveHost On
+    ProxyPass        /v1/ http://127.0.0.1:8081/v1/
+    ProxyPassReverse /v1/ http://127.0.0.1:8081/v1/
+
+    # The same fall-through serves every page of the website on this host, so
+    # without this dev.hejje.app is a crawlable duplicate of hejje.app (Googlebot
+    # was fetching it in Nov 2026). noindex keeps it out of search. It skips
+    # /.well-known/ so nothing about App Links verification changes, and /v1/,
+    # which is not a page.
+    <LocationMatch "^/(?!\.well-known/|v1/)">
+        Header always set X-Robots-Tag "noindex, nofollow"
+    </LocationMatch>
+
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/dev.hejje.app/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/dev.hejje.app/privkey.pem
+    Include /etc/letsencrypt/options-ssl-apache.conf
+</VirtualHost>

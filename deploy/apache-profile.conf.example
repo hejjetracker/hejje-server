@@ -1,0 +1,58 @@
+# Extra directives for the *production* hejje.app vhost (the one that already
+# serves /var/www/html and proxies /v1/ to the Go server on 127.0.0.1:8080).
+# This file started out as the profile rewrite alone and has since collected the
+# two App Links content types and the www redirect; it is the source of truth
+# for everything in that vhost that is not certbot's.
+#
+# Requires mod_rewrite:  a2enmod rewrite && systemctl reload apache2
+#
+# Note the ordering constraint that runs through the whole file. The profile
+# rule must NOT swallow /.well-known/ — Android fetches assetlinks.json from
+# there to verify the domain, and a rewrite that caught it would hand back an
+# HTML page and fail verification with a message that says nothing useful. The
+# pattern below only matches /profile/, so they cannot collide, but keep that in
+# mind if the prefix is ever widened.
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # www and the apex are both served by this one vhost, so without this every
+    # page exists at two addresses returning identical bytes. The canonical tag
+    # in each page already names the apex, which is a hint a crawler may take or
+    # leave; this is the instruction. The ServerAlias stays, because the name
+    # still has to resolve here in order to be redirected from.
+    #
+    # This has to come first. The profile rule below ends in [L], so once it has
+    # matched, a www profile link would be served from the www host and never
+    # redirected at all.
+    RewriteCond %{HTTP_HOST} ^www\.hejje\.app$ [NC]
+    RewriteRule ^ https://hejje.app%{REQUEST_URI} [L,R=301]
+
+    # /profile/<10 base62 chars>, with or without a trailing slash. Anything
+    # else under /profile/ is not a handle and is left to 404, rather than
+    # rendering a page that offers to open a profile that cannot exist.
+    RewriteRule ^/?profile/([0-9A-Za-z]{10})/?$ /profile.html [L]
+</IfModule>
+
+# assetlinks.json has to be served as JSON, over https, with no redirect, or
+# Android's verifier rejects it. On the live box that needs no directive at all
+# — Ubuntu's /etc/mime.types already maps .json to application/json. Uncomment
+# this only if a `curl -I https://hejje.app/.well-known/assetlinks.json` ever
+# comes back with something other than `Content-Type: application/json`.
+#
+# <Files "assetlinks.json">
+#     ForceType application/json
+# </Files>
+
+# apple-app-site-association has no file extension, so Apache has nothing to
+# map to a MIME type and sends no Content-Type header at all. Apple requires
+# application/json and rejects the file silently otherwise: the app installs,
+# the entitlement is right, and profile links still open in Safari with nothing
+# anywhere saying why. This block is not optional, unlike the one above it.
+#
+# It must also be reachable with no redirect, which is why it is a real file
+# under /.well-known/ rather than anything rewritten, and why the www rule above
+# is scoped to the host rather than applied to everything.
+<Files "apple-app-site-association">
+    ForceType application/json
+</Files>

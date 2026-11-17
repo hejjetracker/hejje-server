@@ -1,0 +1,94 @@
+# /etc/systemd/system/hejje-server.service.d/apple.conf
+#
+# Prod's App Store billing credentials, as a systemd drop-in alongside
+# play.conf. The dev instance takes the same settings through its
+# EnvironmentFile instead (deploy/dev.env.example), with one difference —
+# see HEJJE_APPLE_ENV below.
+#
+# All four variables are required together. With any of them missing the
+# server logs "app store billing not configured (HEJJE_APPLE_* unset)",
+# POST /v1/billing/link with source "appstore" answers 503 billingdisabled,
+# and the Apple webhook answers 503. Everything else keeps working, which is
+# what every local dev run and every test wants. See applefromenv in
+# server/appstore.go, and BILLING.md under "Store configuration".
+#
+# Nothing here overlaps with push. HEJJE_APNS_KEY is a different key, for a
+# different Apple service, with different rights; do not point these at it.
+
+# ─── the In-App Purchase key ────────────────────────────────────────────────
+#
+# App Store Connect -> Users and Access -> Integrations -> In-App Purchase ->
+# generate. The .p8 downloads once and cannot be downloaded again, so keep a
+# copy somewhere safe before installing it. It is a private key: it never
+# belongs in the repo and must not be world-readable.
+#
+#   install:
+#     scp <downloaded>.p8 root@<vps>:/opt/hejje/appstore-key.p8
+#     chown hejje:hejje /opt/hejje/appstore-key.p8
+#     chmod 600 /opt/hejje/appstore-key.p8
+#
+# Renamed to a stable appstore-key.p8 on purpose, as fcm-sa.json is: the
+# download name embeds the key id, so keeping it would churn this file on
+# every rotation.
+#
+# It authenticates the App Store Server API, which is what turns a JWS the
+# client just proved into the subscription's current state. The server signs
+# an ES256 assertion with it (apiassertion in appstore.go); the key itself
+# never leaves the box.
+[Service]
+Environment=HEJJE_APPLE_KEY=/opt/hejje/appstore-key.p8
+
+# The ten-character key id shown beside the key in the list you generated it
+# from. Not a secret on its own, but it has to be the id of that exact key.
+Environment=HEJJE_APPLE_KEY_ID=<ten-character key id>
+
+# The issuer id, on the same Integrations page, above the key list. One per
+# App Store Connect account, so it is the same for every key.
+Environment=HEJJE_APPLE_ISSUER_ID=<uuid>
+
+# ─── which app, and which store ─────────────────────────────────────────────
+#
+# The bundle id every transaction is checked against. Not decoration: without
+# it a validly signed transaction from any other app on the store would verify
+# here (verifytransaction in appstore.go). It is also the "bid" claim in the
+# Server API assertion.
+#
+# app.hejje.ios on both deployments, and deliberately so. Debug builds use
+# app.hejje.ios.dev under a personal team, which has no App Store Connect
+# record and can never produce a real transaction, so there is nothing for a
+# second value to match. Same as HEJJE_APNS_TOPIC.
+Environment=HEJJE_APPLE_BUNDLE_ID=app.hejje.ios
+
+# Which App Store Server API host to try first. Unset means production, which
+# is what prod wants; the other is still tried on a 404, so a sandbox purchase
+# reaching the production server is resolved rather than dropped. That
+# fallback is what makes App Review work: a reviewer's purchase is a sandbox
+# one made against the production app.
+#
+# Set to "sandbox" on dev only (deploy/dev.env.example), where a TestFlight or
+# sandbox build is the only thing that ever buys anything.
+# Environment=HEJJE_APPLE_ENV=sandbox
+
+# ─── after installing ───────────────────────────────────────────────────────
+#
+#   systemctl daemon-reload && systemctl restart hejje-server
+#   journalctl -u hejje-server -n 20 --no-pager | grep -i "app store\|appstore"
+#
+# Expect "app store billing enabled for app.hejje.ios". If it is not configured
+# the log now names the variables that are unset ("appstore: not configured,
+# unset: HEJJE_APPLE_ISSUER_ID"), or says the .p8 would not read or parse.
+#
+# ─── App Store Server Notifications V2 ──────────────────────────────────────
+#
+# Set separately from this file, in App Store Connect -> your app -> General ->
+# App Information -> App Store Server Notifications. Two URLs, two fields:
+#
+#   Production URL   https://hejje.app/v1/billing/apple/notify
+#   Sandbox URL      https://dev.hejje.app/v1/billing/apple/notify
+#
+# Version 2 (not 1). Both endpoints already route and answer 503 until the
+# variables above are set, so they can be filled in before or after this file.
+#
+# A notification is only a wake-up: its contents are never trusted, the
+# originalTransactionId is pulled out and current state is re-fetched from the
+# API. That is what makes duplicate and out-of-order delivery harmless.

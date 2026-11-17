@@ -1,0 +1,33 @@
+# Independent dev instance of the hejje sync server, listening on :8081 and
+# tracking the development build. Prod is untouched: it keeps its own service
+# (hejje-server.service) and its own binary. The two share nothing —
+# separate binary, separate data dir, and separate R2 key namespace (via
+# HEJJE_R2_PREFIX) inside the one shared bucket.
+#
+#   install:  cp deploy/hejje-server-dev.service /etc/systemd/system/
+#             cp deploy/dev.env.example /opt/hejje/dev.env   # then edit,
+#             # or reuse prod's R2 creds + add HEJJE_R2_PREFIX=dev
+#             chown root:root /opt/hejje/dev.env && chmod 600 /opt/hejje/dev.env
+#   enable:   systemctl daemon-reload
+#             systemctl enable --now hejje-server-dev
+#
+# addr and data come from the env file; systemd expands ${VAR} in ExecStart.
+[Unit]
+Description=hejje sync server (dev)
+After=network.target
+
+[Service]
+Type=simple
+User=hejje
+Group=hejje
+EnvironmentFile=/opt/hejje/dev.env
+ExecStart=/opt/hejje/hejje-server-dev -addr ${HEJJE_ADDR} -data ${HEJJE_DATA}
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+# vaults, central.db and the map cuts are created readable by this user only;
+# the default 022 left every new database world-readable
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

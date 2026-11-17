@@ -1,0 +1,19 @@
+Hejje sync server
+Copyright (C) 2026 The Hejje Authors
+
+Licensed under the GNU Affero General Public License, version 3 (see LICENSE).
+
+This repository also contains material from others, under their own terms:
+
+mapdata/cities.tsv
+  Derived from the GeoNames geographical database (https://www.geonames.org),
+  licensed under the Creative Commons Attribution 4.0 International licence
+  (https://creativecommons.org/licenses/by/4.0/). Changes: reduced to 34,080
+  cities, each row cut down to a generated id, the name, an ASCII form of the
+  name, the country name, latitude, longitude and population. The data is
+  provided as is, without warranty of any kind.
+
+appledata/AppleRootCA-G3.pem
+  The Apple Root CA - G3 certificate, published by Apple Inc. at
+  https://www.apple.com/certificateauthority/. Included unmodified so that
+  App Store transactions are verified against Apple's own root.

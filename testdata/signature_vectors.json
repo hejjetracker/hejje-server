@@ -1,0 +1,77 @@
+{
+  "comment": "Version 2 request signatures (server/auth.go). Made by the server: HEJJE_WRITE_VECTORS=1 go test -run TestSignatureVectors fills every field after body from the inputs. The key pair is crypto_vectors.json's identity. Each client must build message byte for byte from the inputs, take target from the request it has actually built, and verify signatureBase64; a deterministic signer must also reproduce it exactly.",
+  "privateKeyBase64": "AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Ns=",
+  "publicKeyBase64": "7WMTD+6oR0H6iFG5Pq3/lets0R24GfhlDBJZtBGKMPT0xvOY3OpHaXFa5kAvnx6UGTGG6EuNWsGDPrgf9QOGVA==",
+  "cases": [
+    {
+      "name": "a read with a query",
+      "method": "GET",
+      "target": "/v1/sync/pull?after=1200&limit=500",
+      "useruuid": "fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986",
+      "deviceuuid": "3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70",
+      "cookie": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "cookiehash": "ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0",
+      "timestamp": "1761700000",
+      "body": "",
+      "bodyhash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "message": "v2|GET|/v1/sync/pull?after=1200&limit=500|fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986|3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70|ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0|1761700000|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signatureBase64": "pXg0SLYdxO9w9+ckLrA55FFeCGSQJsbiwfRXpFeggfifZMvz8CgHpbwLOkOQuysQkvBvFutGDB0PiMrtUQ6GDw=="
+    },
+    {
+      "name": "a write with a body",
+      "method": "POST",
+      "target": "/v1/devices/revoke",
+      "useruuid": "fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986",
+      "deviceuuid": "3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70",
+      "cookie": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "cookiehash": "ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0",
+      "timestamp": "1761700000",
+      "body": "{\"uuid\":\"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\"}",
+      "bodyhash": "6e0b884edb6c5abf728920045201d9ebdcc103d0efa45738141ac22752491fb2",
+      "message": "v2|POST|/v1/devices/revoke|fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986|3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70|ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0|1761700000|6e0b884edb6c5abf728920045201d9ebdcc103d0efa45738141ac22752491fb2",
+      "signatureBase64": "aMaKxeZ0UODAyiFHGr5QvcDJNiDtVLXMnB4Bu8SB4hFoQLUoOW9ZVV/woGuXnxoZZgB2+VCnaL2SypSz9YnWCQ=="
+    },
+    {
+      "name": "the same body at another endpoint",
+      "method": "POST",
+      "target": "/v1/account/delete",
+      "useruuid": "fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986",
+      "deviceuuid": "3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70",
+      "cookie": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "cookiehash": "ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0",
+      "timestamp": "1761700000",
+      "body": "{\"uuid\":\"9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d\"}",
+      "bodyhash": "6e0b884edb6c5abf728920045201d9ebdcc103d0efa45738141ac22752491fb2",
+      "message": "v2|POST|/v1/account/delete|fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986|3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70|ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0|1761700000|6e0b884edb6c5abf728920045201d9ebdcc103d0efa45738141ac22752491fb2",
+      "signatureBase64": "N7v3zHbcxJI7eg0qjA5EgoyeMlgOGZ2h2GIYeivV7wvmAUiDA5HlsdSamiW9o68z2LdH1a1PQa8Xdla6MoCSBw=="
+    },
+    {
+      "name": "a cookieless registration",
+      "method": "POST",
+      "target": "/v1/sync/registerdevice",
+      "useruuid": "fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986",
+      "deviceuuid": "3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70",
+      "cookie": "",
+      "cookiehash": "-",
+      "timestamp": "1761700000",
+      "body": "{\"device\":{\"uuid\":\"3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70\",\"name\":\"Pixel 7a\",\"agent\":\"android 16\"}}",
+      "bodyhash": "413fd64b4a6720272f77d1335d68dec9a6f386e48f0763f431c0d2bcbc764024",
+      "message": "v2|POST|/v1/sync/registerdevice|fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986|3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70|-|1761700000|413fd64b4a6720272f77d1335d68dec9a6f386e48f0763f431c0d2bcbc764024",
+      "signatureBase64": "2mOsEI7OKtIp6EGsd+N+Pna0NmcaBRIHrnFLj8uJ4cZ6LHvlG8uy7WL5GFVW/rc4x5M+6IW8LREmtJVDUxYlDA=="
+    },
+    {
+      "name": "an escaped query is signed as it was escaped",
+      "method": "GET",
+      "target": "/v1/profile/get?handle=%40runner",
+      "useruuid": "fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986",
+      "deviceuuid": "3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70",
+      "cookie": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+      "cookiehash": "ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0",
+      "timestamp": "1761700000",
+      "body": "",
+      "bodyhash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "message": "v2|GET|/v1/profile/get?handle=%40runner|fa1b63d97c4c2ce73bbdd555a1c36cc44184b66afa0cbb054d4612245c4c3986|3f1c9d2e-7a4b-4c8e-9f1a-2b3c4d5e6f70|ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0|1761700000|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signatureBase64": "bnVd9+GeINWPNCcHB21oZ1fGGbiM/HfYCzDSWKHV9gpg1WaoUc5f45auFiGIM2m3SqdJ8ieAfwjLU1NT8ndCCQ=="
+    }
+  ]
+}
