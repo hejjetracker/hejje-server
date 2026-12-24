@@ -78,10 +78,11 @@ go build -o hejje-server .
 go test ./...
 ```
 
-Media storage on R2, push wake-ups, App Store and Google Play billing, and
-offline map cuts each switch on from environment variables and stay off
-without them; see `deploy/` and the notes below. The released apps talk only
-to hejje.app, so a server of your own needs a client build pointed at it.
+Media storage on R2, push wake-ups, and App Store and Google Play billing each
+switch on from environment variables and stay off without them. Offline map
+cuts need the `pmtiles` command installed. See `deploy/` and the notes below.
+The released apps talk only to hejje.app, so a server of your own needs a
+client build pointed at it.
 
 ## Security
 
@@ -353,6 +354,26 @@ where the Android app puts a position (`/v1/weather`, `/v1/maps/nearest`).
 dev.hejje.app, error log included. The system log, which holds this server's
 own output, keeps 14 days (`deploy/journald-retention.conf`). Sections 5 and 14
 of the privacy policy rest on both.
+
+## Public profile
+
+What other people see of an account is a readable copy, in `central.db`, of a few
+fields from the profile in its vault. The client sends it again whenever they
+change.
+
+- `POST /v1/profile/set` takes `{firstname, lastname, profileimage, bannerimage,
+  followingcount, followercount, meta}`, signed. The body is the whole of it and
+  not a patch: a field left out is cleared. Nothing in it can change who the
+  account is, so `uuid`, `shortuuid`, `handle` and `publickey` are ignored (a
+  handle has its own endpoint, below). The two counts are the client's own word,
+  since a follow is sealed and this server cannot count them. Returns the profile
+  as `profile/get` does. `400 invalidjson`, `badcount` for a negative count, or
+  `fieldtoolarge` with the `field` (see Limits).
+- `GET /v1/profile/get`, signed, returns one: by `uuid`, `shortuuid` or `handle`,
+  or the caller's own when none is given. See Handles. `404 unknownprofile`.
+
+An image is an `r2:` pointer to an object uploaded through Media, and is not
+encrypted, because anybody who looks the profile up is shown it.
 
 ## Handles (@names)
 
@@ -825,6 +846,69 @@ is what lets the tests point at a stand-in:
 HEJJE_WEATHER_FORECAST_URL   default https://api.open-meteo.com/v1/forecast
 HEJJE_WEATHER_ARCHIVE_URL    default https://archive-api.open-meteo.com/v1/archive
 ```
+
+## Offline maps
+
+A phone can keep the map of a city and draw it with no network. This server cuts
+that city out of the Protomaps daily planet, by range request, the first time
+somebody asks for it. That takes from a few seconds to a few tens of them, and the planet
+itself (128 GB) is never stored here. A region is one PMTiles archive, up to zoom
+14, of a box around one of 34,080 GeoNames cities, wider for a bigger city.
+
+Search, nearest and warm all answer `{"regions": [...]}`, with rows like this:
+
+```json
+{"id":"mysuru-in","name":"Mysuru","country":"India",
+ "bounds":[76.499,12.158,76.779,12.438],"bytes":3900000,"estimated":false,
+ "url":"https://maps.example.com/regions/2026-12/mysuru-in.pmtiles"}
+```
+
+`bounds` is west, south, east, north. `bytes` is a guess until the city has been
+cut, and `estimated` says which. `url` is there only when the archive is published
+and can be streamed now. Without one the client draws its global map, which is
+not an error.
+
+- `GET /v1/maps/search?q=` finds up to 25 cities by name, from two letters. It
+  never checks the bucket, so a `url` can be missing for a city that has one.
+- `GET /v1/maps/nearest?lat=&lon=` returns the one city to keep for a place: the
+  biggest whose box holds it, or else the closest within about 150 km, or none.
+  `400 badcoordinates`.
+- `GET /v1/maps/region/{id}` is the archive, cut first if need be. With a bucket
+  it is a `302` to the published file, and otherwise the file itself. `404
+  nosuchregion`, `503 busy` with `Retry-After` (see Map cuts under Limits), `502
+  cutfailed`.
+- `POST /v1/maps/warm` takes `{lat, lon}` and asks for the city there to be ready
+  for next time, which is how a followed person's city gets a detailed map. `200`
+  when it is published already, when there is no bucket, or with no rows when no
+  city is near. `202` with `warming` when it isn't published yet: true if a cut
+  has started, false if both warming slots are taken or the month's cuts have
+  reached 20 GB. The client asks again the next time it needs the place.
+
+The three `GET`s take no signature. They read nothing about an account, and the
+request names none. Warming spends CPU and storage, so it has to be signed, but
+the identity is checked and then dropped: tied to a place, it would say whose
+activity somebody was looking at. No position is stored or logged.
+
+All four are limited per address (`429 ratelimited`): search and nearest share 30
+at once, then one every two seconds; a download gets 6, then one every 50
+seconds; warming gets 10, then one every 20 seconds.
+
+The routes exist only when the `pmtiles` command is installed, and are a plain
+`404` without it. A bucket is optional: its cuts are published once a month under
+`regions/<yyyy-mm>/`, and a lifecycle rule on the bucket has to delete the old
+ones.
+
+```
+HEJJE_PMTILES_BIN           default /usr/local/bin/pmtiles
+HEJJE_MAPS_DIR              default <data>/basemaps; scratch space with a bucket
+HEJJE_MAPS_R2_ENDPOINT      these four and the origin turn publishing on
+HEJJE_MAPS_R2_BUCKET
+HEJJE_MAPS_R2_ACCESS_KEY
+HEJJE_MAPS_R2_SECRET_KEY
+HEJJE_MAPS_ORIGIN           public address the bucket is read from
+```
+
+The map data is OpenStreetMap's, and the city list is GeoNames' (`NOTICE`).
 
 ## Limits
 
