@@ -4,6 +4,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -142,5 +143,66 @@ func TestVaultWritesKeepTheDiskReserve(t *testing.T) {
 	bob.useruuid, bob.deviceuuid = bobuuid, bobdevice
 	if code, resp := bob.do("POST", "/v1/sync/bootstrap", bootstrapbodyfor(bob, "bob0000001")); code != 507 || resp["error"] != "diskfull" {
 		t.Fatalf("sign-up at the reserve: got %d %v, want 507 diskfull", code, resp)
+	}
+}
+
+// a vault's files are only ever removed while nobody is using them. taking them
+// from under an open connection is not merely a failed query: sqlite maps the
+// -shm, and a bus error in it ends the process for every account.
+func TestDestroyWaitsForTheVaultToBeFree(t *testing.T) {
+	s := newstore(t.TempDir())
+	if _, err := s.apply(testuser, testrow(1, "row-profile", "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	use := s.uselock(testuser)
+	use.RLock()
+	done := make(chan error, 1)
+	go func() { done <- s.destroy(testuser) }()
+	select {
+	case err := <-done:
+		use.RUnlock()
+		t.Fatalf("destroy did not wait for the vault to be free: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if !s.exists(testuser) {
+		t.Error("the vault was removed while it was in use")
+	}
+	use.RUnlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if s.exists(testuser) {
+		t.Error("the vault outlived destroy")
+	}
+}
+
+// a sync still running when its account is deleted must not bring the vault
+// file back: it would sit there under the uuid of somebody who asked to be gone.
+func TestSyncDoesNotRemakeADestroyedVault(t *testing.T) {
+	s := newstore(t.TempDir())
+	if _, err := s.apply(testuser, testrow(1, "row-profile", "profiles")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.destroy(testuser); err != nil {
+		t.Fatal(err)
+	}
+	if rows, head, err := s.pull(testuser, 0, 10); err != nil || head != 0 || rows == nil || len(rows) != 0 {
+		t.Errorf("pull: got %v, head %d, %v", rows, head, err)
+	}
+	if head, err := s.head(testuser); err != nil || head != 0 {
+		t.Errorf("head: got %d, %v", head, err)
+	}
+	if _, err := s.pullanchor(testuser); !errors.Is(err, errnovault) {
+		t.Errorf("pullanchor: got %v", err)
+	}
+	if head, err := s.apply(testuser, testrow(2, "row-late", "activities")); !errors.Is(err, errserverbehind) || head != 0 {
+		t.Errorf("a late push: got head %d, %v", head, err)
+	}
+	if s.exists(testuser) {
+		t.Error("a late sync made the vault again")
+	}
+	// a first row still does, which is how an account is set up again
+	if head, err := s.apply(testuser, testrow(1, "row-profile", "profiles")); err != nil || head != 1 {
+		t.Errorf("a first row: got head %d, %v", head, err)
 	}
 }

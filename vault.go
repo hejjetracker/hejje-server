@@ -71,6 +71,7 @@ type store struct {
 
 	mu      sync.Mutex
 	applymu [64]sync.Mutex
+	usemu   [64]sync.RWMutex
 	dbs     map[string]*sql.DB
 }
 
@@ -79,9 +80,25 @@ type store struct {
 // it; the cas only ever needs one vault's writes in order, so users are spread
 // over a fixed set of shards instead. a user always lands on the same one.
 func (s *store) applylock(useruuid string) *sync.Mutex {
+	return &s.applymu[shard(useruuid, len(s.applymu))]
+}
+
+// held shared by everything that reads or writes a vault, from before it opens
+// the file until it is done with it, and alone by destroy. sqlite must never
+// have a file taken from under it: a second open of the same path resets the
+// -shm the first still has mapped, and touching that mapping is a bus error,
+// which ends the process for every account and not just this one.
+//
+// taken before applylock and mu, and never twice by one caller: a waiting
+// destroy blocks new readers, so a nested hold would wait for itself.
+func (s *store) uselock(useruuid string) *sync.RWMutex {
+	return &s.usemu[shard(useruuid, len(s.usemu))]
+}
+
+func shard(useruuid string, n int) uint32 {
 	h := fnv.New32a()
 	h.Write([]byte(useruuid))
-	return &s.applymu[h.Sum32()%uint32(len(s.applymu))]
+	return h.Sum32() % uint32(n)
 }
 
 // the defaults are deliberately loose. the largest vault on the server is under
@@ -151,6 +168,9 @@ func (s *store) destroy(useruuid string) error {
 	if !uuidre.MatchString(useruuid) {
 		return fmt.Errorf("invalid user uuid")
 	}
+	use := s.uselock(useruuid)
+	use.Lock()
+	defer use.Unlock()
 	s.mu.Lock()
 	if db, ok := s.dbs[useruuid]; ok {
 		db.Close()
@@ -165,6 +185,8 @@ func (s *store) destroy(useruuid string) error {
 	return nil
 }
 
+// the caller holds uselock for as long as it uses the handle. creates the
+// vault when there is none, so anything but a first write asks exists() first.
 func (s *store) db(useruuid string) (*sql.DB, error) {
 	if !uuidre.MatchString(useruuid) {
 		return nil, fmt.Errorf("invalid user uuid")
@@ -262,6 +284,12 @@ func livebytes(db *sql.DB) (int64, error) {
 }
 
 func (s *store) head(useruuid string) (int64, error) {
+	use := s.uselock(useruuid)
+	use.RLock()
+	defer use.RUnlock()
+	if !s.exists(useruuid) {
+		return 0, nil
+	}
 	db, err := s.db(useruuid)
 	if err != nil {
 		return 0, err
@@ -297,6 +325,15 @@ func (s *store) apply(useruuid string, r row) (int64, error) {
 // whole batch lands in one transaction — a partial batch never becomes
 // visible, so a mid-batch failure leaves the head where it was.
 func (s *store) applybatch(useruuid string, rows []row) (int64, error) {
+	use := s.uselock(useruuid)
+	use.RLock()
+	defer use.RUnlock()
+	// only a first row makes a vault. any other is told the vault is empty
+	// without one being made: a sync that arrives while its account is being
+	// deleted would otherwise leave a file behind that nobody owns.
+	if rows[0].Seq > 1 && !s.exists(useruuid) {
+		return 0, errserverbehind
+	}
 	db, err := s.db(useruuid)
 	if err != nil {
 		return 0, err
@@ -353,6 +390,9 @@ func (s *store) applybatch(useruuid string, rows []row) (int64, error) {
 // seq 1. so the anchor must be found by identity, not position: there is exactly
 // one profile row per vault, take the live one at whatever seq it now occupies.
 func (s *store) pullanchor(useruuid string) (row, error) {
+	use := s.uselock(useruuid)
+	use.RLock()
+	defer use.RUnlock()
 	// this endpoint is unauthenticated, so never let a lookup materialise a
 	// vault: s.db() would run CREATE TABLE and leave an empty file behind,
 	// letting anyone spray /v1/sync/anchor to litter the data dir (and worse,
@@ -383,6 +423,12 @@ func (s *store) pullanchor(useruuid string) (row, error) {
 // rows with seq > after", ascending, plus the current head. a client that
 // keeps pulling until it reaches head converges to an exact replica.
 func (s *store) pull(useruuid string, after int64, limit int) ([]row, int64, error) {
+	use := s.uselock(useruuid)
+	use.RLock()
+	defer use.RUnlock()
+	if !s.exists(useruuid) {
+		return []row{}, 0, nil
+	}
 	db, err := s.db(useruuid)
 	if err != nil {
 		return nil, 0, err
