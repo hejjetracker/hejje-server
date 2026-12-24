@@ -13,9 +13,8 @@
 #     systemctl daemon-reload && systemctl restart hejje-server
 #
 # Files that already exist keep their mode, so close them once by hand. From
-# then on pull-snapshot.sh keeps /opt/hejje/data at 700 and backup.sh keeps its
-# own tree closed (copy the repo's backup.sh to /opt/hejje/backup.sh first: the
-# installed one predates that):
+# then on backup.sh keeps its own tree closed (copy the repo's backup.sh to
+# /opt/hejje/backup.sh first: the installed one predates that):
 #
 #   chmod 700 /opt/hejje/data /opt/hejje/dev/data /var/backups/hejje
 #   chmod -R go-rwx /opt/hejje/data /opt/hejje/dev/data /var/backups/hejje

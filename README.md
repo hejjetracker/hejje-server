@@ -43,13 +43,10 @@ The design notes below explain why each is needed, and the
 [privacy policy](https://hejje.app/privacy.html) is what the hosted service
 promises about them.
 
-**Backups.** Hejje runs on a single rented server (a VPS), so for now its
-databases are also backed up to a personal Windows computer belonging to the
-developer. This is temporary: proper backup storage is on the roadmap. The
-copies hold the encrypted vaults, which nobody can read without their owners'
-keys, and the information listed above that is not end-to-end encrypted. They
-are updated every hour and kept for up to a month, and the server keeps its own
-nightly copies for two weeks (`deploy/pull-backups.sh`, `deploy/backup.sh`).
+**Backups** are copies of these same databases, so they hold the encrypted
+vaults and the readable information listed above, and nothing more. Initially,
+while Hejje runs on a single rented server, they are also copied to a Windows PC
+belonging to the developer. The privacy policy says how long they are kept.
 
 ## What is not in this repository
 
@@ -968,8 +965,8 @@ go build -o hejje-server .
   at the dev instance.
 - Permissions: every database is readable by the `hejje` user and root only.
   The units run with `UMask=0077` (prod via `deploy/hardening.conf.example`),
-  `pull-snapshot.sh` keeps `/opt/hejje/data` at 700 every hour, and `backup.sh`
-  keeps its own tree closed. Files made before that keep their mode, so close
+  the server makes its data directory 700, and `backup.sh` keeps its own tree
+  closed. Files made before that keep their mode, so close
   them once: `chmod 700` and `chmod -R go-rwx` over `/opt/hejje/data`,
   `/opt/hejje/dev/data` and `/var/backups/hejje`.
 - Apache in front: static site at /, `ProxyPass /v1/ http://127.0.0.1:8080/v1/`,
@@ -982,13 +979,6 @@ go build -o hejje-server .
   per db, gzip, 14-day retention) driven by a systemd timer — see `deploy/`.
   (Litestream doesn't fit: vault dbs are created dynamically per user and it
   needs a static db list.)
-- Off-site copies: `deploy/pull-backups.sh` runs hourly on the Windows box
-  (Task Scheduler → WSL, installed by `deploy/install-backup-task.ps1`). It
-  has the VPS re-snapshot into `/var/tmp/hejje-pull` via
-  `deploy/pull-snapshot.sh`, then rsyncs the result to `D:\Server Backup\hejje`
-  — 48 hourly generations plus 30 daily ones. Root must not do the sqlite
-  reads: a root-owned `-wal`/`-shm` left in `data/` would lock the server out
-  of that vault, so the snapshot script drops to the `hejje` user first.
 - **The mailbox rebuild runs once, on the first start of a build that has it.**
   `migrate` copies `secureshare` into the sender-scoped table, rowids and all,
   so no client's cursor moves. It is not a rollback hazard: an older binary

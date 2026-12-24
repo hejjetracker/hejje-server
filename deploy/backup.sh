@@ -4,8 +4,8 @@
 # even while the server is writing. keeps 14 daily generations.
 #
 # installed on the VPS as /opt/hejje/backup.sh, run by hejje-backup.timer
-# as the hejje user. snapshots land on the same disk — off-site replication
-# is a TODO (see README).
+# as the hejje user. snapshots land on the same disk, so they do not survive
+# losing it: keep a copy somewhere else as well.
 set -eu
 
 # every snapshot is a full copy of a database, so nobody but the hejje user
