@@ -498,8 +498,8 @@ type registerdevicereq struct {
 }
 
 // POST /v1/sync/registerdevice — sync state 3 (restore) and future multi-
-// device. signed with the user's registered key (recovered via the keybackup
-// for a restore), no cookie yet. returns a fresh device cookie.
+// device. signed with the user's registered key (recovered from the vault's
+// anchor row for a restore), no cookie yet. returns a fresh device cookie.
 func registerdevice(c *central, s *store, limit *ratelimiter, w http.ResponseWriter, r *http.Request) {
 	// the account and the clock first, so a request that cannot verify is
 	// refused before its body is read
@@ -829,9 +829,9 @@ func getprofile(c *central, limit *ratelimiter, w http.ResponseWriter, r *http.R
 }
 
 // GET /v1/sync/anchor?useruuid=<id> — restore entry point, deliberately
-// unauthenticated: a fresh install has no key yet. the seq=1 row's key is
-// masterkey-encrypted, so serving it reveals nothing; rate limiting still
-// belongs in front of this. no central db hit — the anchor is the vault itself.
+// unauthenticated: a fresh install has no key yet. the profile row's key is
+// masterkey-encrypted, so serving it reveals nothing; newmux rate-limits it per
+// address. no central db hit — the anchor is the vault itself.
 func anchor(s *store, w http.ResponseWriter, r *http.Request) {
 	useruuid := r.URL.Query().Get("useruuid")
 	if !uuidre.MatchString(useruuid) {

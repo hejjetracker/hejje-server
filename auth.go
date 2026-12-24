@@ -212,14 +212,15 @@ func missing(c *central, useruuid string) (*recovery, error) {
 //	                                              case 3)
 //	authenticated, vault missing -> unknownuser  (client bootstraps a full
 //	                                              re-upload: case 2; the
-//	                                              central profile — including
-//	                                              the keybackup — is
+//	                                              central profile is
 //	                                              deliberately preserved, so
-//	                                              a fresh device can still
-//	                                              recover with the recovery
-//	                                              key even if the primary
-//	                                              device was lost alongside
-//	                                              the vault)
+//	                                              the account keeps its
+//	                                              handle, and its uuid stays
+//	                                              pinned to its public key.
+//	                                              the keys a new device
+//	                                              restores from went with the
+//	                                              vault, and are back once
+//	                                              this one has re-uploaded)
 //
 // exactly one of (auth, rec) is non-nil when err is nil.
 func resolvesession(c *central, s *store, r *http.Request, body []byte) (*authinfo, *recovery, error) {
@@ -317,9 +318,9 @@ func sessionverify(c *central, s *store, r *http.Request, body []byte, p *profil
 	}
 	// verified but the vault is gone — the server lost this user's encrypted
 	// data. return unknownuser so the client bootstraps a full re-upload
-	// (case 2). the central profile is kept intact: its keybackup is the
-	// only server-side copy of the recovery-key-encrypted private key, and
-	// deleting it would permanently strand a fresh device trying to restore.
+	// (case 2). the central profile is kept intact: it is what holds the
+	// account's handle, and what pins its uuid to its public key, so nobody
+	// else can bootstrap it in the meantime.
 	if !s.exists(p.UUID) {
 		rec, err := missing(c, p.UUID)
 		return nil, rec, err

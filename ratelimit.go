@@ -8,10 +8,9 @@ import (
 	"time"
 )
 
-// per-ip token bucket for the unauthenticated /v1/recover endpoint: the
-// shortuuid namespace is only 60 bits, so lookups must not be enumerable at
-// network speed. authenticated endpoints don't need this — signatures gate
-// them already.
+// a token bucket per key. the key is an address where nobody has signed
+// anything yet (restoring, signing up, linking a computer) and an account where
+// they have. newmux says what each route gets and why.
 type ratelimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket

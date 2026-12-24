@@ -344,7 +344,7 @@ func (s *store) applybatch(useruuid string, rows []row) (int64, error) {
 
 // returns the profile row without requiring authentication. the row is
 // masterkey-encrypted — serving it reveals nothing to an attacker.
-// used by the restore flow instead of the now-removed /v1/recover.
+// what a restore starts from: see "Restoring from the recovery key" in the README.
 //
 // the profile is the recovery anchor (key = masterkey-wrapped vaultkey, data =
 // vaultkey-encrypted profile). it lands at seq 1 on bootstrap, but editing the

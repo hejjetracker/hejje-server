@@ -111,9 +111,12 @@ vault (`data/<useruuid>.db`). Rows are end-to-end encrypted by the client
 vaultkey / user publickey), so the server only ever stores opaque blobs.
 
 The central database (`data/central.db`) holds the minimum the server must
-read: `profiles` (plaintext subset: uuid, shortuuid, handle, names, publickey,
-encrypted keybackup) and `devices` (registry + cookie hashes + last-seen times
-+ the app build each one is running).
+read: `profiles` (plaintext subset: uuid, shortuuid, handle, names, public keys)
+and `devices` (registry + cookie hashes + last-seen times + the app build each
+one is running). The mailbox, billing and deleted accounts have tables there
+too, each described in its own section or in `BILLING.md`. `profiles.keybackup`
+is a leftover from an earlier recovery design: `bootstrap` still accepts one, no
+app sends it, and nothing serves it. What a restore needs is in the vault.
 
 ## Protocol
 
@@ -135,15 +138,37 @@ Client sync states:
 2. **Server behind** → `POST /v1/sync/pushbatch` (`{rows: [...]}`, ≤200 rows
    with contiguous seqs, first = head+1, applied in one transaction) — or
    `POST /v1/sync/push` for a single row. Same CAS answers either way.
-3. **Fresh install, vault on server** → `GET /v1/recover?shortuuid=` (no
-   auth; returns the encrypted keybackup, decrypted locally with the
-   recovery key; per-IP rate limited — burst 10, ~6/min — so the shortuuid
-   space can't be enumerated) → `POST /v1/sync/registerdevice` (signed with
-   recovered key) → pull from 0.
+3. **Fresh install, vault on server** → `GET /v1/sync/anchor?useruuid=` (no
+   auth; see Restoring from the recovery key) → `POST /v1/sync/registerdevice`
+   (signed with the recovered key) → pull from 0.
 4. **Server ahead** (multi-device) → `GET /v1/sync/pull?after=<localhead>`,
    merge (last-writer-wins per tableuuid on modifiedat), re-push pending.
 
 `GET /v1/sync/status` → `{exists, headseq}` for cheap state detection.
+
+### Restoring from the recovery key
+
+The recovery key is 128 random bits, and a new device starts from nothing else.
+It works out the rest itself:
+
+    masterkey = sha256("hejje:v1:masterkey" || recovery key)
+    useruuid  = hex(sha256("hejje:v1:vault_pointer:" || base64(masterkey)))
+
+`GET /v1/sync/anchor?useruuid=` then returns the vault's profile row, `{seq, uuid,
+tablename, tableuuid, data, key, meta}`. `key` is the vaultkey sealed with the
+masterkey, and `data` is the profile sealed with the vaultkey. Inside the profile
+is the account's private key, sealed with the masterkey once more. That key signs
+`registerdevice`, and from there the device syncs like any other.
+
+- It takes no signature, because a fresh install has no key to sign with yet.
+  Anybody who knows a useruuid can fetch that row, and without the recovery key
+  it is no use to them.
+- `404 nobackup` when there is no vault, `400 invaliduuid`, and `429 ratelimited`
+  per address (burst 10, ~6/min). A lookup never creates a vault.
+- The row is at seq 1 after `bootstrap` and moves to a new seq each time the
+  profile is edited, so it is found by its table and never by its position.
+- The vault is the only place the sealed keys are kept. If this server loses it, a
+  new device cannot restore until one that still has the data uploads it again.
 
 ## Auth (zero-trust)
 

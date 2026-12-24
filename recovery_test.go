@@ -68,8 +68,8 @@ func TestVaultRecovery(t *testing.T) {
 	// ── case 2: vault gone, central (profile+device) intact ──────────────────
 	// an authenticated request detects the missing vault and answers
 	// unknownuser — the client bootstraps a clean full re-upload. the
-	// central profile (including its keybackup) is preserved so a fresh
-	// device can still restore with the recovery key.
+	// central profile is preserved, so the account keeps its handle and its
+	// uuid stays pinned to its public key.
 	srv.Close()
 	rmfiles(testuser) // drop the vault; central.db survives
 	srv = serve()
