@@ -4,6 +4,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -14,7 +17,9 @@ import (
 // the secureshare mailbox: end-to-end encrypted rows one user addresses to
 // another — the follow handshake and all shared content travel through it.
 // the server stores and routes opaque blobs; it can read the (from, to)
-// envelope but never the payload, not even its type (handshake vs activity).
+// envelope but never the payload. the one kind of row it can tell apart is the
+// message that ends a follow, whose id is predictable, and it looks for that
+// only when an account is deleted: see dropsharesfrom.
 //
 // protocol (same shape as the sync log's pull side): the client owns a pull
 // cursor over the server rowid and nothing is ever marked consumed
@@ -63,6 +68,15 @@ const (
 	sharehardttlseconds = 180 * 24 * 60 * 60
 
 	sweepinterval = 6 * time.Hour
+
+	// how many mailbox numbers every start skips. the newest row here is not
+	// proof of how far the numbers got: a build that did not count gave the
+	// ones it took away to somebody else, and a database put back from a backup
+	// has never heard of what was sent since. either way there are recipients
+	// whose cursor is past everything in the table, and a message numbered at
+	// or below that cursor is one they never ask for. far more than go missing
+	// in either case, and nothing next to the 64 bits there are.
+	sharerowidgap = 1_000_000
 )
 
 type sharerow struct {
@@ -262,13 +276,24 @@ func (c *central) upsertshares(rows []sharerow) error {
 	if err != nil {
 		return err
 	}
+	// numbers for the whole batch, never one that was given out before: see
+	// sharerowid in central.go
+	var last int64
+	if err := tx.QueryRow(
+		`UPDATE sharerowid SET last = last + ? WHERE id = 1 RETURNING last`,
+		len(rows)).Scan(&last); err != nil {
+		tx.Rollback()
+		return err
+	}
+	rowid := last - int64(len(rows))
 	now := time.Now().Unix()
 	for _, sr := range rows {
+		rowid++
 		if _, err := tx.Exec(
 			`INSERT OR REPLACE INTO secureshare
-			   (uuid, fromuseruuid, touseruuid, createdat, modifiedat, data, deleted, meta)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			sr.UUID, sr.FromUUID, sr.ToUUID, sr.CreatedAt, sr.ModifiedAt,
+			   (rowid, uuid, fromuseruuid, touseruuid, createdat, modifiedat, data, deleted, meta)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			rowid, sr.UUID, sr.FromUUID, sr.ToUUID, sr.CreatedAt, sr.ModifiedAt,
 			sr.Data, sr.Deleted, sr.Meta); err != nil {
 			tx.Rollback()
 			return err
@@ -285,6 +310,63 @@ func (c *central) upsertshares(rows []sharerow) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// the mailbox channels on which a client says a relationship is over: it no
+// longer follows the recipient, or no longer lets them follow it. fixed names,
+// the same in every client that has ever sent one.
+var removalchannels = []string{"unfollow", "removefollower"}
+
+// shareuuid is the id a client gives the mailbox row for one object on its way
+// from one account to another. a removal's is built from nothing but the two
+// accounts and a fixed name, which is what lets the server know one when it
+// sees it. an activity's has the activity's own uuid in it, which the server
+// has never been told.
+func shareuuid(from, to, table, object string) string {
+	sum := sha256.Sum256([]byte("hejje:share:v1|" + from + "|" + to + "|" + table + "|" + object))
+	return hex.EncodeToString(sum[:])
+}
+
+// dropsharesfrom removes what a departing account sent, except the messages
+// that end its follows.
+//
+// a client deleting its account sends those seconds before it asks for the
+// deletion, and taking them along with everything else meant no follower ever
+// read one: their phone kept the follow, the share key and every activity it
+// had opened, when the person had just been told it would not. they stay until
+// the sweep takes them like any delivered row, and the account's activities,
+// which would otherwise arrive on the same poll only to be thrown away again,
+// do not.
+func dropsharesfrom(tx *sql.Tx, uuid string) error {
+	rows, err := tx.Query(`SELECT DISTINCT touseruuid FROM secureshare WHERE fromuseruuid = ?`, uuid)
+	if err != nil {
+		return err
+	}
+	var recipients []string
+	for rows.Next() {
+		var to string
+		if err := rows.Scan(&to); err != nil {
+			rows.Close()
+			return err
+		}
+		recipients = append(recipients, to)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, to := range recipients {
+		args := []any{uuid, to}
+		for _, channel := range removalchannels {
+			args = append(args, shareuuid(uuid, to, "relationships", channel))
+		}
+		if _, err := tx.Exec(
+			`DELETE FROM secureshare WHERE fromuseruuid = ? AND touseruuid = ? AND uuid NOT IN (?, ?)`,
+			args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // the createdat a pushed row is stored with. both sweeps read it and it is the

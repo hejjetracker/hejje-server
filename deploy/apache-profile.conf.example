@@ -6,12 +6,17 @@
 #
 # Requires mod_rewrite:  a2enmod rewrite && systemctl reload apache2
 #
+# What the vhost may write to its logs is in apache-log.conf, included from
+# here and from the port 80 vhost. The privacy policy depends on it.
+#
 # Note the ordering constraint that runs through the whole file. The profile
 # rule must NOT swallow /.well-known/ — Android fetches assetlinks.json from
 # there to verify the domain, and a rewrite that caught it would hand back an
 # HTML page and fail verification with a message that says nothing useful. The
 # pattern below only matches /profile/, so they cannot collide, but keep that in
 # mind if the prefix is ever widened.
+
+Include /etc/apache2/hejje-log.conf
 
 <IfModule mod_rewrite.c>
     RewriteEngine On

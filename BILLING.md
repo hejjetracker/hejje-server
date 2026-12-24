@@ -11,8 +11,9 @@ Locked decisions:
 | | |
 | --- | --- |
 | Channels | App Store + Google Play only |
-| Billing period | Monthly. No annual, no other terms |
-| Free trial | None initially |
+| Billing period | Monthly and yearly. No other terms. Yearly since 2026-12-21; see The yearly plan |
+| Prices | India ₹149 a month, ₹999 a year. Elsewhere $2.99 and $24.99, converted by each store |
+| Free trial | 14 days, on the yearly plan only, once per store account. No other offer |
 | Existing users | One-time 3 months of Pro, claimed from the app. See Launch claim |
 | Early testers | Manual `grant` entitlements, case by case |
 | Entitlement store | `central.db`, keyed on useruuid |
@@ -21,10 +22,31 @@ Locked decisions:
 | Cross-account re-bind | Refused automatically; support can do it by hand |
 | Third-party billing (RevenueCat) | Not used |
 
-Annual and a trial are both additive later: Play takes a second base plan on
-the same product, Apple a second product in the same group, and neither
-touches the schema below. That is why monthly-only is a safe place to start
-rather than a decision to relitigate.
+### The yearly plan
+
+Premium launched monthly only, because a yearly plan and a trial could both be
+added later without touching the schema below, and on 2026-12-21 they were:
+Play has a second base plan on the same product, Apple a second product in the
+same group. The server treats both the same. A plan's length only ever reaches
+it as an expiry date, and a trial's expiry is the day the trial ends, which the
+first charge then moves on by a year.
+
+The trial is the only introductory offer. Apple allows each Apple Account one
+per subscription group, ever, so a launch discount would have used it up.
+
+What a year changes is how long a mistake lasts:
+
+- **Cancelling refunds nothing.** Premium runs to the end of the year already
+  paid for, on both stores, and `cancelled` covers it as it stands.
+- **A refund ends Premium at once, if we hear about it.** Google may refund on
+  its own within 48 hours, and after that it is the developer's decision, made
+  in Play Console. There, "refund" alone leaves the subscription running;
+  "refund and revoke" is what ends it. Apple decides every refund itself. Both
+  stores send a notification, and losing one would have left Premium on for the
+  rest of the year, which is what the Reconcile sweep is for.
+- **`alreadybound` can last a year.** Somebody who has lost a recovery key cannot
+  buy again on a new account until the old subscription runs out, so support
+  should expect to refund or re-bind by hand rather than ask them to wait.
 
 ## Why the server is authoritative
 
@@ -334,8 +356,9 @@ lost recovery key → new account B
 
 Neither store will sell a second copy of an active auto-renewable to the same
 store account, so B cannot buy its way out either — not until the old
-subscription is cancelled *and* its paid period runs out, which on a monthly
-cycle is up to 30 days. Meanwhile the charge continues.
+subscription is cancelled *and* its paid period runs out, which is up to 30
+days on the monthly plan and up to a year on the yearly one. Meanwhile the
+charge continues.
 
 So the 409 must render as an explanation and a way out, never as a bare
 failure:
@@ -379,14 +402,16 @@ scheduled is still `ACTIVE` until it starts, so the paid period before it is
 unaffected. The apps say "Free while Premium is paused", since it resumes on
 its own.
 
-**Configure Play's grace period short — three days.** Play permits up to
-thirty, which on a monthly subscription is an entire free period. Account hold
+**Configure Play's grace period short on monthly: three days.** Play permits
+up to thirty, which on a monthly subscription is an entire free period. Yearly
+takes Play's own suggestion of fourteen, a small part of a year against losing
+the whole renewal to an expired card. Nothing here depends on either number,
+since the expiry Play reports already includes it. Account hold
 stays at its default, since a held subscription is already locked.
 
-Refunds are the one state a notification alone should not be trusted for.
-Poll `purchases.voidedpurchases.list` in the reconcile sweep on the Play side;
-Apple's `REFUND` notification is reliable enough on its own but is confirmed
-by the same sweep.
+Refunds are the one state a notification alone should not be trusted for: a
+missed renewal is noticed by the person it locks out, and a missed refund by
+nobody. The reconcile sweep is what catches one, on either store.
 
 ## Webhooks
 
@@ -439,11 +464,24 @@ triggered it — the opposite of the requirement).
 
 ### Reconcile sweep
 
-Once daily: every purchase with `expiresat` inside the next 48 hours, plus
-every `grace` and `onhold` row, is re-fetched from its store API and
-recomputed; Play voided purchases are pulled for the same window.
-Notifications get dropped, endpoints have outages, and this is the backstop
-that makes any of those a latency problem rather than a correctness one.
+`reconcile.go`. Once daily, every purchase bound to an account and not yet
+`expired` or `refunded` is re-fetched from its store API and recomputed, through
+the same `refreshpurchase` a notification runs. Notifications get dropped,
+endpoints have outages, and this is the backstop that makes any of those a
+latency problem, of at most a day, rather than a correctness one.
+
+An earlier draft read only purchases due to expire within 48 hours, and pulled
+`purchases.voidedpurchases.list` from Play for refunds. That was enough while
+every period was a month. On a yearly plan it would have left a lost Apple
+refund standing until the year was nearly over, and re-reading everything live
+covers both stores and every kind of lost message with one rule and no list. It
+costs one API call per subscriber per day.
+
+A purchase read in the last twenty hours is skipped, so restarts are cheap; one
+that cannot be read is counted, logged by store and tried again the next day;
+and a purchase more than ninety days past its paid period is dropped, since both
+stores have given up on a failed payment by then. The log line says how many had
+changed, which should be none: a number there means notifications are being lost.
 
 ## Offline behaviour
 
@@ -661,7 +699,10 @@ The confirmation step in both clients has to say so plainly:
 
 - **Paid Apps agreement, banking and tax details.** This gates everything and
   can take days to clear. Start here.
-- One subscription group, one auto-renewable product inside it, monthly.
+- One subscription group, two auto-renewable products inside it,
+  `app.hejje.premium.monthly` and `app.hejje.premium.yearly`, both at **level 1**
+  since they unlock the same thing. The yearly one has a free-trial introductory
+  offer of two weeks.
 - Localised display name, description, and a review screenshot per product —
   missing ones fail review before a human sees the app.
 - An **In-App Purchase key** (`.p8`) for the App Store Server API, plus the
@@ -676,14 +717,18 @@ The confirmation step in both clients has to say so plainly:
 
 ### Google
 
-- Subscription product with a single monthly base plan; grace period three
-  days.
+- Subscription product `hejje.premium` with two auto-renewing base plans,
+  `monthly` and `yearly`; grace period three days on monthly and fourteen on yearly. The
+  yearly plan has one offer, `trial14`, a free trial of 14 days for new customers. The app finds it by its
+  shape rather than its id: one free phase, then the full price. It will not
+  show any other kind of offer, because the paywall has no words for one.
 - RTDN enabled against a Pub/Sub topic with a **push** subscription pointed at
   `/v1/billing/play/notify`.
 - A service account with the `androidpublisher` scope, granted order and
   financial permissions in Play Console.
 - Licence testers for end-to-end testing: real purchase flow, no charge, and
-  accelerated renewals (a monthly subscription renews every five minutes).
+  accelerated renewals (monthly renews every five minutes, yearly every thirty,
+  and a trial lasts three).
   Play has no separate sandbox — testing runs against the live app entry,
   which is why the dev instance must tolerate test purchase tokens.
 
@@ -768,6 +813,7 @@ Decided 2026-09-14. The numbers live in one place per client
 | Photos and videos per activity | 2 | 5 |
 | Offline map regions | 1 | 3 |
 | Activity replay, and sharing it as a video (on any activity, a followed user's included; the fullscreen map itself stays free) | No | Yes |
+| The 3D muscle body, on a workout's page and in the Today page's Strength tab (the flat front and back stays free) | No | Yes |
 | Advanced analytics (lift progress, muscle balance, comparisons, year in review) | No | Yes |
 | Kaya recaps ("how was my week", every domain in one answer) | No | Yes |
 
@@ -797,7 +843,7 @@ Server, as of 2026-09-28:
 | `POST /v1/billing/apple/notify`, `POST /v1/billing/play/notify` | done, both live |
 | Apple JWS verification against the pinned root, Server API client | done |
 | Play Developer API, acknowledgement, RTDN over Pub/Sub | done |
-| Reconcile sweep | not started |
+| Reconcile sweep, `reconcile.go` | done, live on dev and prod 2026-12-21 |
 | `-grant` / `-ungrant` admin commands | done |
 | `-whois` admin command | not started |
 | `POST /v1/billing/redeem`, `-mkcodes` / `-codes` / `-revokecode` | done, both clients |
@@ -817,9 +863,20 @@ for subscribers and the `alreadybound` explanation with the support code.
 Delete account warns while a store subscription still renews. Play Console
 has product `hejje.premium` ("Hejje Premium", created 2026-09-18, 174
 countries, USD 2.99 default, INR 149 in India) with base plan `monthly`
-(`PlayBilling.PRODUCT_ID` / `BASE_PLAN_ID`). A release build enforces the free
-limits only with `-PhejjeProEnforced=true` until the default is flipped, which
-is the launch.
+(`PlayBilling.PRODUCT_ID` / `MONTHLY_PLAN_ID`). A release build enforces the
+free limits only with `-PhejjeProEnforced=true` until the default is flipped,
+which is the launch.
+
+**Both paywalls sell both plans** (2026-12-21, first in Android release 40).
+Yearly comes first, picked and marked "Best value", with its full price as the
+largest thing in the row and what it saves worked out from the store's own two
+prices. The terms over the button follow the picked plan, and for a trial say how
+long it is free, what it turns into and how not to be charged. A plan the store
+does not list is left out, so either app can be released before the yearly plan
+exists in its console and goes on selling monthly. The plan logic is in
+`StorePlans.kt` and `StorePlans.swift`. Nobody can switch plans inside the
+Android app: a monthly subscriber lets the month run out and then picks yearly.
+On iPhone, Apple's own subscriptions page offers the switch.
 
 **iOS has StoreKit 2** (2026-09-24), all of it under `Billing/`:
 `AppStoreBilling.swift` is the only file that imports StoreKit;
@@ -842,6 +899,21 @@ Premium", 1 month, all countries) in group "Hejje Premium", created
 2026-09-25, submitted with **1.0.5** on 2026-09-28 and Waiting for Review. It
 cannot ship alone: Apple requires a first auto-renewable subscription to be
 submitted with a new app version and with its group.
+
+The yearly plan has its own record beside it, created 2026-12-23 (Apple ID
+6851060035), and needs 1.1.1 or later, since 1.1.0 only ever asks for monthly.
+Its settings:
+
+- Product `app.hejje.premium.yearly`, reference name "Yearly", 1 year, in the
+  existing group "Hejje Premium" at **level 1** beside monthly.
+- Billed as **1 Year Upfront** only. Monthly with a 12-Month Commitment stays off:
+  the paywall and its terms describe one payment for the year.
+- USD 24.99, with India set to INR 999 by hand. All countries, Family Sharing off.
+- Introductory offer: free, 2 weeks, all countries, no end date.
+- The same display name and description as monthly, and
+  `marketing/ios/review/paywall.png` as the review screenshot.
+- Submit it with the new version, and paste the Premium paragraphs from
+  `marketing/store-listing.md` into that version's description.
 
 Family Sharing and Multiseat are both **off**, and have to stay off. One
 purchase binds to one Hejje account for good, so a shared or extra seat is

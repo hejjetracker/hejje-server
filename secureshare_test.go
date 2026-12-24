@@ -259,6 +259,13 @@ func TestUpgradeSeedsPairsFromTheMailbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("opencentral: %v", err)
 	}
+	for _, uuid := range []string{aliceuuid, bobuuid} {
+		if err := c.createprofile(profile{
+			UUID: uuid, ShortUUID: uuid[:10], FirstName: "A", LastName: "B", PublicKey: "k",
+		}); err != nil {
+			t.Fatalf("createprofile: %v", err)
+		}
+	}
 	seedshares(t, c, 3, 1_700_000_000)
 	// what a database written by the previous build looks like: the rows are
 	// there, the record of the pair is not
@@ -527,7 +534,184 @@ func TestUpgradeScopesShareRowIdsToTheSender(t *testing.T) {
 	}
 }
 
-// deleting a user clears every mailbox row touching them, both directions
+// what makes a removal recognizable is an id both ends compute the same way,
+// so it is pinned to the clients' own: Kdf.hash of the same string, checked
+// here against a value worked out apart from this code
+func TestShareUUIDMatchesTheClients(t *testing.T) {
+	want := "75866549a689fca383f0f8579a9c36345a2ceb70279f4f91cba063bd7b41e437"
+	if got := shareuuid("a", "b", "relationships", "unfollow"); got != want {
+		t.Fatalf("shareuuid = %s, want %s", got, want)
+	}
+}
+
+// both kinds of removal outlive the account that sent them, and nothing else
+// it sent does: not the activity beside them, not a removal's id borrowed from
+// another pair
+func TestShareDeleteUserKeepsOnlyRemovals(t *testing.T) {
+	c := sweepcentral(t)
+	row := func(uuid, from, to string) sharerow {
+		return sharerow{UUID: uuid, FromUUID: from, ToUUID: to, CreatedAt: 1, ModifiedAt: 1, Data: "d"}
+	}
+	gone := shareuuid(aliceuuid, bobuuid, "relationships", "removefollower")
+	left := shareuuid(aliceuuid, bobuuid, "relationships", "unfollow")
+	if err := c.upsertshares([]sharerow{
+		row(hexuuid("aa00", 1), aliceuuid, bobuuid),
+		row(shareuuid(aliceuuid, bobuuid, "relationships", "accept"), aliceuuid, bobuuid),
+		row(gone, aliceuuid, bobuuid),
+		row(left, aliceuuid, bobuuid),
+		row(shareuuid(bobuuid, aliceuuid, "relationships", "unfollow"), aliceuuid, testuser),
+		row(hexuuid("bb00", 1), bobuuid, aliceuuid),
+		row(hexuuid("bb00", 2), bobuuid, testuser),
+	}); err != nil {
+		t.Fatalf("upsertshares: %v", err)
+	}
+	if err := c.deleteuser(aliceuuid); err != nil {
+		t.Fatalf("deleteuser: %v", err)
+	}
+	forbob, _, err := c.pullshares(bobuuid, 0, 100)
+	if err != nil || len(forbob) != 2 || forbob[0].UUID != gone || forbob[1].UUID != left {
+		t.Fatalf("bob's mailbox: %+v err=%v, want the two removals in order", forbob, err)
+	}
+	if n := sharecount(t, c); n != 3 {
+		t.Fatalf("%d rows left, want the two removals and bob's own message", n)
+	}
+}
+
+// the newest rows in the mailbox are the likeliest to belong to whoever just
+// left, and the recipients' cursors are already past them. whatever is written
+// next has to land beyond those cursors or it is never delivered, with nothing
+// to show for it on either side.
+func TestMailboxNumbersAreNeverReused(t *testing.T) {
+	dir := t.TempDir()
+	c, err := opencentral(dir)
+	if err != nil {
+		t.Fatalf("opencentral: %v", err)
+	}
+	send := func(uuid, from string) {
+		t.Helper()
+		if err := c.upsertshares([]sharerow{
+			{UUID: uuid, FromUUID: from, ToUUID: bobuuid, CreatedAt: 1, ModifiedAt: 1, Data: "d"},
+		}); err != nil {
+			t.Fatalf("upsertshares: %v", err)
+		}
+	}
+	next := func(cursor int64, want string) int64 {
+		t.Helper()
+		rows, after, err := c.pullshares(bobuuid, cursor, 100)
+		if err != nil || len(rows) != 1 || rows[0].UUID != want {
+			t.Fatalf("past %d: %+v err=%v, want only %s", cursor, rows, err, want)
+		}
+		return after
+	}
+
+	send(hexuuid("aa00", 1), aliceuuid)
+	cursor := next(0, hexuuid("aa00", 1))
+	if err := c.deleteuser(aliceuuid); err != nil {
+		t.Fatalf("deleteuser: %v", err)
+	}
+	send(hexuuid("cc00", 1), testuser)
+	cursor = next(cursor, hexuuid("cc00", 1))
+
+	// and not after a restart either, which finds the mailbox emptied
+	if err := c.deleteuser(testuser); err != nil {
+		t.Fatalf("deleteuser: %v", err)
+	}
+	c.db.Close()
+	if c, err = opencentral(dir); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	send(hexuuid("cc00", 2), testuser)
+	next(cursor, hexuuid("cc00", 2))
+}
+
+// the upgrade to a build that counts for itself has to clear what the one before
+// it gave out and took back: recipients are past numbers no row has any more,
+// and nothing in the mailbox says how far. so has going back to a backup.
+func TestMailboxNumbersStartPastEveryCursor(t *testing.T) {
+	dir := t.TempDir()
+	c, err := opencentral(dir)
+	if err != nil {
+		t.Fatalf("opencentral: %v", err)
+	}
+	seedshares(t, c, 5, time.Now().Unix())
+	_, cursor, err := c.pullshares(bobuuid, 0, 100)
+	if err != nil || cursor == 0 {
+		t.Fatalf("pullshares: cursor %d, err=%v", cursor, err)
+	}
+	// the newest of them went with an account, under a build without the count
+	if _, err := c.db.Exec(`DELETE FROM secureshare WHERE rowid > ?`, cursor-4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec(`DROP TABLE sharerowid`); err != nil {
+		t.Fatal(err)
+	}
+	c.db.Close()
+
+	if c, err = opencentral(dir); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	sent := hexuuid("cc00", 1)
+	if err := c.upsertshares([]sharerow{
+		{UUID: sent, FromUUID: testuser, ToUUID: bobuuid, CreatedAt: 1, ModifiedAt: 1, Data: "d"},
+	}); err != nil {
+		t.Fatalf("upsertshares: %v", err)
+	}
+	rows, _, err := c.pullshares(bobuuid, cursor, 100)
+	if err != nil || len(rows) != 1 || rows[0].UUID != sent {
+		t.Fatalf("past %d: %+v err=%v, want the new message", cursor, rows, err)
+	}
+}
+
+// the messages ending a deleted account's follows stay in the mailbox for a
+// while, and the next start must not take them for proof that its pairs are
+// missing: who it knew would then be written down again, and for good.
+func TestDeletedAccountsPairsStayGone(t *testing.T) {
+	dir := t.TempDir()
+	c, err := opencentral(dir)
+	if err != nil {
+		t.Fatalf("opencentral: %v", err)
+	}
+	for _, uuid := range []string{aliceuuid, bobuuid, testuser} {
+		if err := c.createprofile(profile{
+			UUID: uuid, ShortUUID: uuid[:10], FirstName: "A", LastName: "B", PublicKey: "k",
+		}); err != nil {
+			t.Fatalf("createprofile: %v", err)
+		}
+	}
+	row := func(uuid, from, to string) sharerow {
+		return sharerow{UUID: uuid, FromUUID: from, ToUUID: to, CreatedAt: 1, ModifiedAt: 1, Data: "d"}
+	}
+	if err := c.upsertshares([]sharerow{
+		row(shareuuid(aliceuuid, bobuuid, "relationships", "removefollower"), aliceuuid, bobuuid),
+		row(hexuuid("bb00", 1), bobuuid, aliceuuid),
+		row(hexuuid("bb00", 2), bobuuid, testuser),
+	}); err != nil {
+		t.Fatalf("upsertshares: %v", err)
+	}
+	if err := c.deleteuser(aliceuuid); err != nil {
+		t.Fatalf("deleteuser: %v", err)
+	}
+	c.db.Close()
+
+	if c, err = opencentral(dir); err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	if n := sharecount(t, c); n != 2 {
+		t.Fatalf("%d rows left, want alice's removal and bob's message", n)
+	}
+	var hers, all int
+	if err := c.db.QueryRow(
+		`SELECT COUNT(CASE WHEN fromuseruuid = ? OR touseruuid = ? THEN 1 END), COUNT(*) FROM sharepair`,
+		aliceuuid, aliceuuid).Scan(&hers, &all); err != nil {
+		t.Fatal(err)
+	}
+	if hers != 0 || all != 1 {
+		t.Fatalf("%d pairs, %d of them alice's, want only bob's other one", all, hers)
+	}
+}
+
+// with no follows to end, deleting a user clears every mailbox row touching
+// them, both directions
 func TestShareDeleteUser(t *testing.T) {
 	dir := t.TempDir()
 	c, err := opencentral(dir)

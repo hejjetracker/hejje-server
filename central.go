@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS profiles (
 	firstname TEXT NOT NULL,
 	lastname TEXT NOT NULL,
 	publickey TEXT NOT NULL,
+	-- the account's x-wing key and the identity key's signature over it, both
+	-- null until a client that can open what is sealed to it publishes them.
+	-- see pqkey.go.
+	pqkey TEXT,
+	pqkeysig TEXT,
 	keybackup TEXT,
 	profileimage TEXT,
 	bannerimage TEXT,
@@ -78,7 +83,10 @@ CREATE TABLE IF NOT EXISTS devices (
 	-- the newest request-signature version this device has used. null, read as
 	-- 1, until it signs a request with version 2, after which version 1 from it
 	-- is refused (see verifydevice in auth.go).
-	sigversion INTEGER
+	sigversion INTEGER,
+	-- what this device can do with a message sealed to the account's x-wing
+	-- key (see pqkey.go): 1 can open it, 0 never opens one, null has not said.
+	pqready INTEGER
 );
 CREATE TABLE IF NOT EXISTS secureshare ` + securesharetable + `;
 CREATE INDEX IF NOT EXISTS secureshare_to ON secureshare(touseruuid);
@@ -109,6 +117,27 @@ CREATE TABLE IF NOT EXISTS sharepair (
 	touseruuid TEXT NOT NULL,
 	firstat INTEGER NOT NULL,
 	PRIMARY KEY (fromuseruuid, touseruuid)
+);
+-- the highest rowid the mailbox has ever given out. a rowid is every
+-- recipient's pull cursor, and sqlite's own choice of the next one is the
+-- highest present plus one: take away the newest rows, as deleting an account
+-- does, and it hands the same numbers out again, to messages whose recipients
+-- have already read past them and will never ask. one row, moved on by every
+-- start: see sharerowidgap.
+CREATE TABLE IF NOT EXISTS sharerowid (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	last INTEGER NOT NULL
+);
+-- accounts whose owner deleted them, so that a second device still signed in
+-- to one is told to erase its copy. without this it would be told the account
+-- is unknown, which is how a server that lost data asks for a re-upload, and
+-- it would bring the whole account back. a hash of the uuid and never the uuid
+-- itself: the question is only ever "is this one gone", and the table should
+-- not be a list of who was. kept for good, since a phone can spend years in a
+-- drawer. see account.go.
+CREATE TABLE IF NOT EXISTS deletedaccounts (
+	uuidhash TEXT NOT NULL UNIQUE,
+	deletedat INTEGER NOT NULL
 );
 -- pre-release leftovers of the plaintext follow/keys handshake, replaced
 -- wholesale by the E2E secureshare mailbox
@@ -151,6 +180,13 @@ type profile struct {
 	LastName  string  `json:"lastname"`
 	PublicKey string  `json:"publickey"`
 	KeyBackup *string `json:"keybackup"`
+
+	// the x-wing key others seal share keys to, and the identity key's
+	// signature over it. nil while any device the account is using could not
+	// open such a message. read-only on this struct, like the handle: the only
+	// way to set one is the checked path in pqkey.go.
+	PQKey    *string `json:"-"`
+	PQKeySig *string `json:"-"`
 
 	// images are opaque client-encoded strings (base64 bytes today)
 	ProfileImage *string `json:"profileimage"`
@@ -208,6 +244,8 @@ func (p *profile) publicview() map[string]any {
 		"firstname":      p.FirstName,
 		"lastname":       p.LastName,
 		"publickey":      p.PublicKey,
+		"pqkey":          p.PQKey,
+		"pqkeysig":       p.PQKeySig,
 		"profileimage":   p.ProfileImage,
 		"bannerimage":    p.BannerImage,
 		"followingcount": p.FollowingCount,
@@ -284,6 +322,9 @@ func migrate(db *sql.DB) error {
 		{"devices", "revokedat", "INTEGER"},
 		{"devices", "appversion", "TEXT"},
 		{"devices", "sigversion", "INTEGER"},
+		{"devices", "pqready", "INTEGER"},
+		{"profiles", "pqkey", "TEXT"},
+		{"profiles", "pqkeysig", "TEXT"},
 		{"profiles", "handle", "TEXT"},
 		{"profiles", "handleupdatedat", "INTEGER"},
 	} {
@@ -346,6 +387,19 @@ func migrate(db *sql.DB) error {
 		`INSERT OR IGNORE INTO sharepair (fromuseruuid, touseruuid, firstat)
 		 SELECT fromuseruuid, touseruuid, MIN(createdat) FROM secureshare
 		 GROUP BY fromuseruuid, touseruuid`,
+		// but not for an account that is gone. the messages ending its follows
+		// are in the mailbox until the sweep has them (see dropsharesfrom), and
+		// the statement above has just read who it knew back out of them.
+		`DELETE FROM sharepair
+		 WHERE fromuseruuid NOT IN (SELECT uuid FROM profiles)
+		    OR touseruuid NOT IN (SELECT uuid FROM profiles)`,
+		// where the mailbox's numbering stands: see sharerowidgap.
+		fmt.Sprintf(`INSERT INTO sharerowid (id, last)
+		 SELECT 1, COALESCE(MAX(rowid), 0) + %[1]d FROM secureshare WHERE true
+		 ON CONFLICT(id) DO UPDATE SET last = MAX(last + %[1]d, excluded.last)`, sharerowidgap),
+		// an account's devices are read with its profile, so on every request
+		// it signs: see pqreadysql.
+		`CREATE INDEX IF NOT EXISTS devices_useruuid ON devices(useruuid)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			return err
@@ -459,12 +513,18 @@ func (c *central) profilebylookup(value string) (*profile, error) {
 
 func (c *central) profilewhere(column, value string) (*profile, error) {
 	var p profile
+	var ready bool
 	err := c.db.QueryRow(
 		`SELECT uuid, shortuuid, handle, firstname, lastname, publickey, keybackup,
-		        profileimage, bannerimage, followingcount, followercount, meta
-		 FROM profiles WHERE `+column+` = ?`, value).
+		        profileimage, bannerimage, followingcount, followercount, meta,
+		        pqkey, pqkeysig, `+pqreadysql+`
+		 FROM profiles WHERE `+column+` = ?`, time.Now().Add(-pqdevicewindow).UnixMilli(), value).
 		Scan(&p.UUID, &p.ShortUUID, &p.Handle, &p.FirstName, &p.LastName, &p.PublicKey, &p.KeyBackup,
-			&p.ProfileImage, &p.BannerImage, &p.FollowingCount, &p.FollowerCount, &p.Meta)
+			&p.ProfileImage, &p.BannerImage, &p.FollowingCount, &p.FollowerCount, &p.Meta,
+			&p.PQKey, &p.PQKeySig, &ready)
+	if !ready {
+		p.PQKey, p.PQKeySig = nil, nil
+	}
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -603,6 +663,7 @@ func (c *central) resetdevice(d deviceinfo, useruuid, version string) (string, e
 		   name=excluded.name, agent=excluded.agent,
 		   status='active', revokedat=NULL,
 		   cookiehash=excluded.cookiehash, lastseenat=excluded.lastseenat,
+		   pqready=NULL,
 		   appversion=COALESCE(excluded.appversion, devices.appversion)
 		 WHERE devices.useruuid = excluded.useruuid`,
 		d.UUID, useruuid, d.Name, d.Agent, hashcookie(cookie), now, now, nullstring(version))
@@ -889,12 +950,37 @@ func (c *central) cleartoken(deviceuuid, token string) error {
 	return err
 }
 
-// wipes a user's entire central footprint — profile, devices, and any follow
-// rows touching them. used when a request proves the vault is gone: the
-// account can only be rebuilt by a fresh bootstrap re-uploading the client's
-// own data, so the stale central record must not linger (it would answer
-// unknowndevice instead of unknownuser and strand the client). callers must
-// have authenticated first — this is destructive.
+// the name an account goes by in deletedaccounts
+func deletedhash(uuid string) string {
+	sum := sha256.Sum256([]byte("hejje:deletedaccount:v1|" + uuid))
+	return hex.EncodeToString(sum[:])
+}
+
+// markdeleted records that [uuid]'s owner asked for the account to stop
+// existing. asking again is not an error: a deletion that died halfway is
+// finished by sending it once more.
+func (c *central) markdeleted(uuid string) error {
+	_, err := c.db.Exec(
+		`INSERT OR IGNORE INTO deletedaccounts (uuidhash, deletedat) VALUES (?, ?)`,
+		deletedhash(uuid), time.Now().Unix())
+	return err
+}
+
+// isdeleted reports whether [uuid] is an account its owner deleted, as opposed
+// to one this server never had or has lost.
+func (c *central) isdeleted(uuid string) (bool, error) {
+	var n int
+	err := c.db.QueryRow(
+		`SELECT EXISTS(SELECT 1 FROM deletedaccounts WHERE uuidhash = ?)`,
+		deletedhash(uuid)).Scan(&n)
+	return n > 0, err
+}
+
+// wipes a user's central footprint: profile, devices, mailbox and billing
+// links. callers must have authenticated first — this is destructive.
+//
+// one thing of theirs is left in the mailbox on purpose: the messages ending
+// their follows. see dropsharesfrom.
 func (c *central) deleteuser(uuid string) error {
 	tx, err := c.db.Begin()
 	if err != nil {
@@ -906,7 +992,7 @@ func (c *central) deleteuser(uuid string) error {
 	}{
 		{`DELETE FROM devices WHERE useruuid = ?`, []any{uuid}},
 		{`DELETE FROM profiles WHERE uuid = ?`, []any{uuid}},
-		{`DELETE FROM secureshare WHERE fromuseruuid = ? OR touseruuid = ?`, []any{uuid, uuid}},
+		{`DELETE FROM secureshare WHERE touseruuid = ?`, []any{uuid}},
 		{`DELETE FROM sharecursor WHERE useruuid = ?`, []any{uuid}},
 		{`DELETE FROM sharepair WHERE fromuseruuid = ? OR touseruuid = ?`, []any{uuid, uuid}},
 		// billing. purchases are unbound, never deleted: the store keeps
@@ -926,6 +1012,13 @@ func (c *central) deleteuser(uuid string) error {
 			tx.Rollback()
 			return err
 		}
+	}
+	// last, because it reads before it writes: a transaction that opens with a
+	// read is refused its first write if anybody else got one in between, and
+	// by now this one already holds the lock
+	if err := dropsharesfrom(tx, uuid); err != nil {
+		tx.Rollback()
+		return err
 	}
 	return tx.Commit()
 }

@@ -182,10 +182,29 @@ func readauthenticated(c *central, w http.ResponseWriter, r *http.Request, limit
 // the client keys off (see syncengine.dart).
 type recovery struct{ flag string }
 
+// missing is the directive for a request whose account, or whose vault, is not
+// here. unknownuser asks the client to upload everything again, which is right
+// when this server lost it and exactly wrong when the owner deleted it: their
+// other phone would answer by bringing the account back. that one is told to
+// wipe, the directive every client already obeys.
+func missing(c *central, useruuid string) (*recovery, error) {
+	deleted, err := c.isdeleted(useruuid)
+	if err != nil {
+		// not a guess either way: one answer re-uploads an account and the
+		// other erases it
+		return nil, errors.New("storage")
+	}
+	if deleted {
+		return &recovery{"wipe"}, nil
+	}
+	return &recovery{"unknownuser"}, nil
+}
+
 // full session resolution for the vault sync endpoints. it goes beyond
 // authenticate by reconciling the vault's existence with the central record
 // and driving the client's recovery when they disagree:
 //
+//	account deleted by its owner -> wipe         (see missing, above)
 //	profile missing              -> unknownuser  (client bootstraps: case 1)
 //	device missing or revoked,
 //	vault kept                   -> wipe         (client restores from the
@@ -250,7 +269,8 @@ func sessionheaders(c *central, s *store, r *http.Request) (*profile, devicestat
 		return nil, devicestate{}, nil, errors.New("storage")
 	}
 	if p == nil {
-		return nil, devicestate{}, &recovery{"unknownuser"}, nil // case 1
+		rec, err := missing(c, r.Header.Get("X-User-UUID")) // case 1
+		return nil, devicestate{}, rec, err
 	}
 	d, derr := c.deviceauth(p.UUID, r.Header.Get("X-Device-UUID"))
 	if derr != nil {
@@ -262,7 +282,8 @@ func sessionheaders(c *central, s *store, r *http.Request) (*profile, devicestat
 		if s.exists(p.UUID) {
 			return nil, devicestate{}, &recovery{"wipe"}, nil // case 3
 		}
-		return nil, devicestate{}, &recovery{"unknownuser"}, nil
+		rec, err := missing(c, p.UUID)
+		return nil, devicestate{}, rec, err
 	}
 	if d.status != "active" {
 		// signed out from another device. deliberately the *same* directive a
@@ -300,7 +321,8 @@ func sessionverify(c *central, s *store, r *http.Request, body []byte, p *profil
 	// only server-side copy of the recovery-key-encrypted private key, and
 	// deleting it would permanently strand a fresh device trying to restore.
 	if !s.exists(p.UUID) {
-		return nil, &recovery{"unknownuser"}, nil
+		rec, err := missing(c, p.UUID)
+		return nil, rec, err
 	}
 	c.touchdevice(auth.deviceuuid, appversion(r), auth.sigversion)
 	return auth, nil, nil

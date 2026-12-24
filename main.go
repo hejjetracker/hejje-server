@@ -135,6 +135,10 @@ func main() {
 	go c.sweeploop()
 	go c.sweepdeviceloop()
 
+	// the backstop behind the store notifications: every live purchase, read
+	// from its store again once a day (reconcile.go)
+	go c.reconcileloop()
+
 	// the operator's pages, on a loopback listener of their own and never on
 	// the public mux, in a build that has them (admin.go)
 	if startadmin != nil {
@@ -207,6 +211,7 @@ func newmux(c *central, s *store, r2c *r2, datadir string) *http.ServeMux {
 	mux.HandleFunc("GET /v1/profile/get", func(w http.ResponseWriter, r *http.Request) {
 		getprofile(c, handlelimit, w, r)
 	})
+	mux.HandleFunc("POST /v1/profile/pqkey", func(w http.ResponseWriter, r *http.Request) { setpqkey(c, w, r) })
 	mux.HandleFunc("POST /v1/profile/handle", func(w http.ResponseWriter, r *http.Request) { claimhandle(c, w, r) })
 	mux.HandleFunc("GET /v1/profile/handle/available", func(w http.ResponseWriter, r *http.Request) {
 		handleavailable(c, handlelimit, w, r)
@@ -225,15 +230,25 @@ func newmux(c *central, s *store, r2c *r2, datadir string) *http.ServeMux {
 	// for a blob sealed to the computer, which the server cannot open. see
 	// link.go. offers are limited per account (burst 5, ~6/min refill);
 	// collecting is per ip and sized for a poll every two seconds (burst 30,
-	// one a second).
+	// one a second). the computer leaves an x-wing key once per code, every
+	// two minutes (per ip, burst 10, one per 10 s), and the phone fetches it
+	// once per scan (per account, burst 10, one per 5 s).
 	links := newlinkdrop()
 	linkofferlimit := newratelimiter(5, 0.1)
 	linkclaimlimit := newratelimiter(30, 1)
+	linkkeylimit := newratelimiter(10, 0.1)
+	linkfetchlimit := newratelimiter(10, 0.2)
 	mux.HandleFunc("POST /v1/link/offer", func(w http.ResponseWriter, r *http.Request) {
 		linkofferhandler(c, links, linkofferlimit, w, r)
 	})
 	mux.HandleFunc("GET /v1/link/claim", func(w http.ResponseWriter, r *http.Request) {
 		linkclaimhandler(links, linkclaimlimit, w, r)
+	})
+	mux.HandleFunc("POST /v1/link/key", func(w http.ResponseWriter, r *http.Request) {
+		linkkeyhandler(links, linkkeylimit, w, r)
+	})
+	mux.HandleFunc("GET /v1/link/key", func(w http.ResponseWriter, r *http.Request) {
+		linkkeygethandler(c, links, linkfetchlimit, w, r)
 	})
 	// account deletion: the vault file, the identity row and the r2 prefixes,
 	// none of which any other endpoint can remove. r2c may be nil — the sweep
@@ -386,6 +401,16 @@ func bootstrap(c *central, s *store, w http.ResponseWriter, r *http.Request) {
 	}
 	if field := req.Profile.oversize(); field != "" {
 		writejsonstatus(w, http.StatusBadRequest, map[string]any{"error": "fieldtoolarge", "field": field})
+		return
+	}
+	// an account its owner deleted does not come back, whichever of their
+	// devices still has a copy. its status call already answers wipe, so only a
+	// request that was on its way during the deletion gets this far.
+	if deleted, err := c.isdeleted(req.Profile.UUID); err != nil {
+		jsonerror(w, http.StatusInternalServerError, "storage")
+		return
+	} else if deleted {
+		jsonerror(w, http.StatusGone, "accountdeleted")
 		return
 	}
 	// a new account is a new vault file; nothing gets created on a disk that is

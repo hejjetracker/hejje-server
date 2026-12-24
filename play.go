@@ -108,9 +108,8 @@ type playsubscription struct {
 	TestPurchase *struct{} `json:"testPurchase"`
 }
 
-// one base plan inside the subscription. monthly-only means there is exactly
-// one today; reading the list rather than lineItems[0] is what keeps adding an
-// annual plan later a store-side change.
+// one base plan inside the subscription: monthly or yearly, and the server does
+// not care which. the period only ever reaches it as expiryTime.
 type playlineitem struct {
 	ProductID        string `json:"productId"`
 	ExpiryTime       string `json:"expiryTime"`
@@ -195,8 +194,9 @@ func purchasefromplay(token string, sub *playsubscription, raw []byte) (*storepu
 		id: token, source: sourceplay, status: status, raw: string(raw),
 	}
 	// the furthest expiry across line items, and auto-renew if any item still
-	// renews. a monthly-only product has exactly one, but reading the list is
-	// what keeps adding an annual plan later a store-side change.
+	// renews. a subscriber holds one base plan at a time, but the api answers
+	// with a list, and reading all of it costs nothing. a free trial's expiry
+	// is the day the trial ends, and the first charge moves it on.
 	var latest int64
 	for _, item := range sub.LineItems {
 		if sp.productid == "" {

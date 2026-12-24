@@ -44,4 +44,7 @@
     SSLCertificateFile    /etc/letsencrypt/live/dev.hejje.app/fullchain.pem
     SSLCertificateKeyFile /etc/letsencrypt/live/dev.hejje.app/privkey.pem
     Include /etc/letsencrypt/options-ssl-apache.conf
+
+    # no visitor address, query string or id in the logs: apache-log.conf
+    Include /etc/apache2/hejje-log.conf
 </VirtualHost>

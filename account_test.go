@@ -4,8 +4,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,6 +153,7 @@ func TestDeleteAccount(t *testing.T) {
 	// exercised rather than only the one addressed to her
 	if code, _ := alice.sharepush([]sharerow{
 		alice.sharerowto(bobuuid, hexuuid("dd00", 1), "sealed-out"),
+		alice.sharerowto(bobuuid, shareuuid(aliceuuid, bobuuid, "relationships", "removefollower"), "sealed-removal"),
 	}); code != 200 {
 		t.Fatal("alice -> bob push failed")
 	}
@@ -198,8 +201,15 @@ func TestDeleteAccount(t *testing.T) {
 	var shares int
 	c.db.QueryRow(`SELECT COUNT(*) FROM secureshare WHERE fromuseruuid = ? OR touseruuid = ?`,
 		aliceuuid, aliceuuid).Scan(&shares)
-	if shares != 0 {
-		t.Fatalf("alice's mailbox rows survived: %d", shares)
+	if shares != 1 {
+		t.Fatalf("alice's mailbox rows after deletion: %d, want only her removal", shares)
+	}
+	// and it is still there for bob to read, which is how his phone learns that
+	// the follow is over and lets go of what she shared
+	_, pulled := bob.do("GET", "/v1/secureshare/pull?after=0", nil)
+	rows, _ := pulled["rows"].([]any)
+	if len(rows) != 1 || rows[0].(map[string]any)["data"] != "sealed-removal" {
+		t.Fatalf("bob's mailbox after alice left: %v, want only her removal", rows)
 	}
 
 	// the handle namespace is free again — the whole point of removing the
@@ -208,16 +218,89 @@ func TestDeleteAccount(t *testing.T) {
 		t.Fatalf("alice's shortuuid still blocks a claim: taken=%v err=%v", taken, err)
 	}
 
-	// every device of hers is stranded, including the one that did not ask
+	// every device of hers is told to erase its copy, including the one that
+	// did not ask. never unknownuser, which asks for everything back.
 	for _, tc := range []*testclient{alice, second} {
-		if code, resp := tc.do("GET", "/v1/sync/status", nil); code != 401 || resp["error"] != "unknownuser" {
-			t.Fatalf("device %s after deletion: got %d %v, want 401 unknownuser", tc.deviceuuid, code, resp)
+		if code, resp := tc.do("GET", "/v1/sync/status", nil); code != 401 || resp["error"] != "wipe" {
+			t.Fatalf("device %s after deletion: got %d %v, want 401 wipe", tc.deviceuuid, code, resp)
 		}
 	}
 
 	// bob is entirely unaffected
 	if code, _ := bob.do("GET", "/v1/sync/status", nil); code != 200 {
 		t.Fatalf("bob broken by alice's deletion: %d", code)
+	}
+}
+
+// a deleted account stays deleted, whichever of its devices still has a copy
+// and whatever that device sends.
+func TestDeletedAccountCannotBeRegisteredAgain(t *testing.T) {
+	base, dir, c := newserverbucket(t, newfakebucket(100), "")
+	tc := newclient(t, base)
+	code, resp := tc.bootstrap()
+	if code != 200 {
+		t.Fatalf("bootstrap: %d %v", code, resp)
+	}
+	tc.cookie = resp["cookie"].(string)
+	if code, resp := tc.do("POST", "/v1/account/delete", nil); code != 200 {
+		t.Fatalf("delete: %d %v", code, resp)
+	}
+
+	tc.cookie = ""
+	if code, resp := tc.bootstrap(); code != 410 || resp["error"] != "accountdeleted" {
+		t.Fatalf("bootstrap after deletion: got %d %v, want 410 accountdeleted", code, resp)
+	}
+	if p, _ := c.profilebyuuid(testuser); p != nil {
+		t.Fatal("the account came back")
+	}
+	if _, err := os.Stat(filepath.Join(dir, testuser+".db")); !os.IsNotExist(err) {
+		t.Fatalf("a vault was made for a deleted account: %v", err)
+	}
+
+	// what is remembered does not say who
+	var stored string
+	if err := c.db.QueryRow(`SELECT uuidhash FROM deletedaccounts`).Scan(&stored); err != nil {
+		t.Fatalf("deletedaccounts: %v", err)
+	}
+	if strings.Contains(stored, testuser) {
+		t.Fatalf("the uuid itself was kept: %s", stored)
+	}
+
+	// and an account nobody deleted is still asked to upload itself
+	stranger := newclient(t, base)
+	stranger.useruuid = bobuuid
+	if code, resp := stranger.do("GET", "/v1/sync/status", nil); code != 401 || resp["error"] != "unknownuser" {
+		t.Fatalf("an account this server never had: got %d %v, want 401 unknownuser", code, resp)
+	}
+}
+
+// the moment between destroying the vault and removing the identity row, which
+// is also where a deletion that failed halfway stops. another device of theirs
+// must not read it as data loss and fill the hole.
+func TestHalfDeletedAccountIsNotAskedToUploadAgain(t *testing.T) {
+	base, dir, c := newserverbucket(t, newfakebucket(100), "")
+	alice := bootstrapuser(t, base, aliceuuid, "alice00001", alicedevice)
+	second := adddevice(t, alice, seconddevice, "ipad")
+
+	if err := c.markdeleted(aliceuuid); err != nil {
+		t.Fatalf("markdeleted: %v", err)
+	}
+	// marked and nothing else done yet: the account still works, so the
+	// deletion can be asked for again
+	if code, resp := second.do("GET", "/v1/sync/status", nil); code != 200 {
+		t.Fatalf("marked but whole: got %d %v, want 200", code, resp)
+	}
+	if err := newstore(dir).destroy(aliceuuid); err != nil {
+		t.Fatalf("destroy: %v", err)
+	}
+	if code, resp := second.do("GET", "/v1/sync/status", nil); code != 401 || resp["error"] != "wipe" {
+		t.Fatalf("vault gone: got %d %v, want 401 wipe", code, resp)
+	}
+	if code, resp := alice.do("POST", "/v1/account/delete", nil); code != 200 {
+		t.Fatalf("finishing the deletion: got %d %v", code, resp)
+	}
+	if p, _ := c.profilebyuuid(aliceuuid); p != nil {
+		t.Fatal("the second try did not finish it")
 	}
 }
 
@@ -300,5 +383,29 @@ func TestDeleteAccountWithoutR2(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, aliceuuid+".db")); !os.IsNotExist(err) {
 		t.Fatalf("vault survived a deletion on a media-less deployment: %v", err)
+	}
+}
+
+// a deleted account's uuid is kept only as a hash, so that nothing here lists
+// who left. the server's log goes back months and would be that list.
+func TestDeletedAccountIsNotNamedInTheLog(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	bucket := newfakebucket(100, "media/"+aliceuuid+"/act-1/one")
+	base, _, _ := newserverbucket(t, bucket, "")
+	alice := bootstrapuser(t, base, aliceuuid, "alice00001", alicedevice)
+	if code, resp := alice.do("POST", "/v1/account/delete", nil); code != 200 {
+		t.Fatalf("delete: got %d %v", code, resp)
+	}
+
+	log.SetOutput(os.Stderr) // nothing writes to the buffer past this
+	got := logged.String()
+	if !strings.Contains(got, "account: deleted") {
+		t.Fatalf("logged %q, want a line for the deletion", got)
+	}
+	if strings.Contains(got, aliceuuid) {
+		t.Fatalf("logged %q, which names the account that is gone", got)
 	}
 }

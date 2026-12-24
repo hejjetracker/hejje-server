@@ -6,22 +6,42 @@ and weights are encrypted on the device before they sync. This server stores
 and replicates the ciphertext, and holds no key that can open it.
 
 It is one Go binary on SQLite: a database per user, one central database, and
-no other services. It is the code that runs at hejje.app.
+no other services. It is the code that runs at hejje.app, less the two parts
+named under [What is not in this repository](#what-is-not-in-this-repository).
 
 ## What the server can and cannot see
 
-It cannot read what any record says, nor any key that would. It can see, and
-needs to:
+It cannot read what any record says, nor any key that would. It stores, in a
+form it can read:
 
-- a profile's public part: display name, handle, public key, and the profile
-  picture if one is set;
-- the device registry: each device's name, OS, app version and last-seen time;
-- the social graph: who follows whom, and pending requests;
+- a profile's public part: display name, handle, public keys, follower and
+  following counts, and the profile and banner pictures if they are set;
+- the device registry: each device's name, OS, app version and last-seen time,
+  and the push token that wakes it;
+- the social graph: who sends sealed messages to whom, which is who follows
+  whom, and pending requests;
 - for each encrypted row, which part of the app it belongs to (an activity, a
-  weight, a meal), when it was written and how large it is.
+  weight, a meal), when it was written and how large it is, and for each
+  encrypted photo or video, which row it hangs on;
+- for an account with Premium, what gives it: a code or a grant, or the store's
+  record of the purchase, with its identifiers, product, dates and status and,
+  from Google Play, the billing country. Never a name, an email address or a
+  payment detail;
+- for a deleted account, a one-way hash of its id and the date.
 
-The [privacy policy](https://hejje.app/privacy.html) says the same in more
-detail, and the design notes below explain why each one is needed.
+It is also told two things that it uses to answer and does not write down:
+
+- **a position**, from the Android app only: for the weather on an activity, for
+  the city map to keep offline, and for a map of a place that has none yet. The
+  app rounds each one to about a kilometre. Versions before 1.1.0 (41) send the
+  phone's last known position for the city map, unrounded. Weather answers are
+  cached in memory by rounded place and hour, with no account beside them;
+- **the address a request comes from**, which limits how fast anybody can guess
+  at things such as account recovery.
+
+The design notes below explain why each is needed, and the
+[privacy policy](https://hejje.app/privacy.html) is what the hosted service
+promises about them.
 
 **Backups.** Hejje runs on a single rented server (a VPS), so for now its
 databases are also backed up to a personal Windows computer belonging to the
@@ -40,8 +60,12 @@ nightly copies for two weeks (`deploy/pull-backups.sh`, `deploy/backup.sh`).
   read-only page for the operator: a roster of accounts and, for each account,
   the sync metadata listed above (each row's type and time, never its
   contents). It listens on a loopback address and is left out of this
-  repository. Everything else in the hosted server is this code; the hook it
-  plugs into is `startadmin` in `main.go`.
+  repository. The hook it plugs into is `startadmin` in `main.go`.
+- **A feature that is not out yet.** The hosted build also has the server side
+  of something no released app offers. It stores one thing, a public listing of
+  people who ask to be in it, and is held back until it is released.
+
+Apart from those two, the hosted server is this code.
 
 Paths in the notes below such as `android-native/…`, `ios-native/…` and
 `flutter/…` refer to the apps, which are not published.
@@ -264,6 +288,27 @@ promise the UI may make is "this device loses access, and Hejje erases its copy
 of your data the next time it connects", and no more. Locking out a device
 whose *holder* is hostile needs identity-key rotation — see the TODO.
 
+### What deleting the account does to the other devices
+
+`POST /v1/account/delete` (`account.go`) erases the vault, the identity row, the
+devices and the R2 objects. Two small things stay, because without them the
+deletion would not hold:
+
+- **A hash of the uuid** (`deletedaccounts`). The account's other devices each
+  have the key and a full copy of the vault. A server that answers them
+  `unknownuser` is asking for a re-upload, which is right after data loss and
+  brought deleted accounts back whole. They are answered `wipe` instead, like a
+  signed-out device, and a bootstrap for a deleted uuid is refused with
+  `410 accountdeleted`. Restoring from the recovery key finds no vault, as before.
+  The log line for a finished deletion leaves the uuid out, since the log would
+  otherwise be the list this hash avoids.
+- **The messages that end its follows.** The client parks a sealed `unfollow` or
+  `removefollower` for everybody seconds before it asks for the deletion, and
+  they are the only way a follower's phone learns to let go of what was shared.
+  Their row ids are built from the two uuids and a fixed name, so they can be
+  told from the rest of what the account sent, which goes. The ordinary sweep
+  takes them once they are read, or after 180 days.
+
 ### No address is stored
 
 `devices.ipaddress` was written on every authenticated request and read by
@@ -276,6 +321,13 @@ sync cycle is a handful of requests back to back). `appversion` is written in
 the same statement, but a *changed* build overrides that floor — an update is
 the one thing here that must not wait a minute to be recorded, and it happens
 once per release rather than once per request.
+
+Nor does the web server in front write one down, or anything after the `?`,
+where the Android app puts a position (`/v1/weather`, `/v1/maps/nearest`).
+`deploy/apache-log.conf` is the whole of what Apache logs for hejje.app and
+dev.hejje.app, error log included. The system log, which holds this server's
+own output, keeps 14 days (`deploy/journald-retention.conf`). Sections 5 and 14
+of the privacy policy rest on both.
 
 ## Handles (@names)
 
@@ -360,10 +412,10 @@ All social traffic — the follow handshake and shared content alike — travels
 as sealed rows in the central `secureshare` table. The server reads only the
 routing envelope (`fromuseruuid`/`touseruuid`, pinned to the authenticated
 caller); payload and payload *type* are ciphertext. First-contact rows are
-ECIES-sealed to the recipient's x25519 key and carry an inner signature the
-recipient verifies against the sender's pinned key; once a follow is accepted
-the payloads switch to the per-relationship symmetric key delivered inside
-the acceptance.
+sealed to the recipient's public key and carry an inner signature the recipient
+verifies against the sender's pinned key; once a follow is accepted the payloads
+switch to the per-relationship symmetric key delivered inside the acceptance.
+Which public key is the next section.
 
 - `POST /v1/secureshare/push` — `{rows: [...]}`, ≤200, idempotent on the
   sender's `(fromuseruuid, uuid)` (INSERT OR REPLACE; the fresh rowid
@@ -387,6 +439,130 @@ the acceptance.
   caller past the cursor, oldest first. Nothing is marked consumed
   server-side; each client device owns its cursor, so delivery is
   at-least-once and handlers are idempotent.
+- A rowid is never given out twice (`sharerowid`). SQLite's own choice is the
+  highest present plus one, so deleting the newest rows, as deleting an account
+  does, hands their numbers to messages whose recipients have read past them and
+  never ask. Every start skips a million more: after a database put back from a
+  backup, or a spell on a build from before this, the newest row here no longer
+  says how far anybody has read.
+
+## Key agreement
+
+The share key inside an acceptance opens everything shared for as long as the
+follow lasts. Sealed with x25519 alone, a copy of that one message kept today is
+something a quantum computer could open later. So an account has a second public
+key, X-Wing (x25519 and ML-KEM-768 hashed into one secret,
+draft-connolly-cfrg-xwing-kem), and share keys are sealed to that where it can be
+used. Linking a computer seals the account's masterkey to a throwaway X-Wing key
+the same way (below). Vault rows need nothing new: they are AES-256, under keys
+that are themselves sealed with AES-256.
+
+What still rests on x25519 alone:
+
+- a share key for a follower whose account cannot take an X-Wing message yet, and
+  the masterkey when a computer is linked by or with an app that predates this, or
+  by an iPhone below iOS 26. Both are below;
+- the messages that ask for a follow or end one. They hold no key, only who, what
+  and when, which the routing envelope shows this server anyway;
+- a Wear OS watch and its phone, which seal recordings and the day's figures to
+  each other. None of it passes through this server;
+- TLS, for a client whose platform offers nothing better. hejje.app accepts
+  X25519MLKEM768, but the apps take whatever their platform negotiates, and not
+  every Android version offers a hybrid. A recorded connection opened later would
+  show what this server can read, positions included, and still not what is
+  sealed.
+
+Signatures are still Ed25519, which a quantum computer could forge but only from
+the day it exists, so there is nothing to collect ahead of time.
+
+The key is derived from the identity seed (`sha256("hejje:v1:xwing" || seed)` is
+X-Wing's own seed), so every device of an account has the same one and there is
+nothing new to back up. It is a field of its own, not a longer `publickey`, whose
+64 bytes every client checks.
+
+- `POST /v1/profile/pqkey` — `{pqkey, signature, opens}`, the first two base64.
+  The signature is the account's Ed25519 key over
+  `hejje:pqkey:v1|<useruuid>|<pqkey>`; clients check it against the key they
+  pinned, so this server cannot hand out one of its own. `opens` is what the
+  calling device does with a message sealed to the key: true, or left out, it
+  opens them; false, it leaves them to the account's other devices, as the
+  Windows app does. Every client sends this once per launch and sign-in. The key
+  is fixed once set: a different one is `409 keymismatch`. `400 invalidpqkey` and
+  `badkeysignature` otherwise.
+- `profile/get` and the other profile answers carry `pqkey` and `pqkeysig` only
+  while every device the account takes such a message on can open it: at least
+  one active device has said it can, and none seen in the last 30 days is yet to
+  say anything. An app from before this, or an iPhone below iOS 26, would skip
+  the message and lose the share key in it, so one of those keeps the whole
+  account on x25519. A device that said `opens: false` is left out of both halves.
+
+So the key can be taken back, when somebody signs in on an old phone, and clients
+seal to it only as it is served now. They ask again before using one they hold
+(the Android app takes an answer up to ten minutes old) and fall back on the held
+one only when the server cannot be reached. An account without one gets its share
+key under x25519, and a replacement once it has one.
+
+The sealed envelope is the ECIES one with `"kem": "xwing"` and the 1120-byte
+encapsulation under `epk`. The AES key is `sha256(secret || "hejje:v1:pqseal" ||
+sha256(encapsulation) || sha256(recipient key))`.
+
+A share key delivered under x25519, as every one from before this was, is
+replaced by the client: a message `{action: "rekey", createdat, sharekey}` on its
+own channel, signed over
+`hejje:rekey:v1|<from>|<to>|<createdat>|sha256hex(sharekey)` and accepted only
+under X-Wing. The new key is derived from the owner's vault key and the old share
+key, because each of their devices does this on its own and they have to agree.
+The message is pushed on its own, once nothing else waits in the outbox for that
+follower, and the new key is used only after the server has taken it: the vault
+carries the key to the owner's other devices whether or not the outbox got
+through, and they must not seal with one the follower was never sent. The
+follower keeps the old key beside the new one for the 180 days a row can wait in
+the mailbox. What was sealed before the replacement stays as exposed as it was.
+
+All of this is end to end. The server stores the key, the signature and one mark
+per device, and cannot tell a replacement from any other mailbox row.
+`android-native/core/src/test/resources/pqseal_vectors.json` and
+`xwing_vectors.json` hold every client to the same bytes.
+
+Deploy the server before a client that has this: against an older server the
+clients get a 404, stay on x25519 and ask again on the next launch.
+
+### Linking a computer
+
+A computer signs in by showing a code that the user scans with a phone already
+signed in. The phone answers with the account's masterkey, which opens
+everything and never changes, sealed to a throwaway key the computer minted for
+the code. This server only relays it:
+
+    hejje://link?v=1&s=<session>&k=<x25519 key>&x=<X-Wing key hash>&t=<secret>&n=<name>&h=<host>
+
+- `POST /v1/link/key` — `{session, key}`, unsigned, since the computer has no
+  account yet, and limited per address. The computer's 1216-byte X-Wing key,
+  base64: too long for a code that scans well, so the code carries only its
+  SHA-256 (`x`). The computer leaves it before showing the code and shows no
+  code whose key was refused. The first key a session gets is the one it keeps
+  (`409 sessiontaken`), for three minutes.
+- `GET /v1/link/key?session=` — signed, limited per account: `{key}`, or `204`.
+  The phone checks the key against `x`, so this server cannot hand over one of
+  its own.
+- `POST /v1/link/offer` — `{session, sealed}`, signed: the phone's answer, up to
+  4096 bytes. The first answer wins (`409`).
+- `GET /v1/link/claim?session=` — unsigned: the computer collects the answer,
+  which is handed out once.
+
+All of it is held in memory and gone after three minutes or a restart.
+
+The phone seals `{masterkey, t, v}` to the X-Wing key. This server could seal to
+that key too, since it relays it, so the computer accepts an X-Wing answer only
+with the code's `t`, 16 random bytes that reach the phone through the camera
+alone. Without that, this server could sign the computer in to an account of its
+own choosing. A phone that sees `x` never answers with x25519, even when the key
+can't be fetched. A code without `x`, from an older computer, is answered with
+ECIES to `k`, and so is every code by a phone that predates this (on iPhone, up to
+1.1.1) or has no X-Wing (below iOS 26); the computer still opens that.
+
+The computer shows no code at all against a server without `/v1/link/key`, so
+this server goes out before the Windows build that has it.
 
 ## Push wake-ups
 
@@ -690,6 +866,9 @@ go build -o hejje-server .
 - Apache in front: static site at /, `ProxyPass /v1/ http://127.0.0.1:8080/v1/`,
   TLS via certbot. The app trusts the *last* X-Forwarded-For entry (appended
   by mod_proxy) for client IPs, and only when the connection is loopback.
+- Logs: every hejje vhost includes `deploy/apache-log.conf`, and
+  `deploy/journald-retention.conf` holds the system log to 14 days. See "No
+  address is stored".
 - Backups: nightly WAL-safe snapshots via `deploy/backup.sh` (`VACUUM INTO`
   per db, gzip, 14-day retention) driven by a systemd timer — see `deploy/`.
   (Litestream doesn't fit: vault dbs are created dynamically per user and it

@@ -331,7 +331,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 			t.Fatalf("migrate run %d: %v", i+1, err)
 		}
 	}
-	for _, col := range []string{"pushtoken", "pushplatform", "pushupdatedat", "revokedat", "appversion"} {
+	for _, col := range []string{"pushtoken", "pushplatform", "pushupdatedat", "revokedat", "appversion", "pqready"} {
 		has, err := hascolumn(c.db, "devices", col)
 		if err != nil || !has {
 			t.Fatalf("devices.%s missing after migrate (err %v)", col, err)
@@ -361,7 +361,7 @@ func TestMigrateUpgradesExistingDatabase(t *testing.T) {
 	if err := migrate(c.db); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	for _, col := range []string{"pushtoken", "pushplatform", "pushupdatedat", "revokedat", "appversion"} {
+	for _, col := range []string{"pushtoken", "pushplatform", "pushupdatedat", "revokedat", "appversion", "pqready"} {
 		if has, _ := hascolumn(c.db, "devices", col); !has {
 			t.Fatalf("devices.%s not added by migrate", col)
 		}
