@@ -46,8 +46,7 @@ promises about them.
 **Backups** are copies of these same databases, so they hold the encrypted
 vaults and the readable information listed above, and nothing more. The hosted
 service makes one every hour, encrypts it so that only a key kept off the server
-can open it, and stores it with Cloudflare (R2) in the European Union.
-Initially, they are also copied to a Windows PC belonging to the developer. The
+can open it, and stores it with Cloudflare (R2) in the European Union. The
 privacy policy says how long they are kept.
 
 ## What is not in this repository
